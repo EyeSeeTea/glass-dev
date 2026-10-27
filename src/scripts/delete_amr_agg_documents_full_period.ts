@@ -1,13 +1,22 @@
 ﻿import { command, run, string, option } from "cmd-ts";
 import path from "path";
 import fs from "fs";
-import { getInstance, warmUpSession } from "./common";
+import {
+    deletionReasonOption,
+    describeAuth,
+    getEnvVars,
+    getInstance,
+    getTokenOwner,
+    recordDeletionRequest,
+    warmUpSession,
+} from "./common";
 import dotenv from "dotenv";
 import { GlassDataSubmissionsDefaultRepository } from "../data/repositories/GlassDataSubmissionDefaultRepository";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { GetSpecificDataSubmissionUseCase } from "../domain/usecases/GetSpecificDataSubmissionUseCase";
 import { GlassDocumentsDefaultRepository } from "../data/repositories/GlassDocumentsDefaultRepository";
 import { Instance } from "../data/entities/Instance";
+import { StatusChangedBy } from "../domain/entities/GlassDataSubmission";
 import { SetDataSubmissionStatusUseCase } from "../domain/usecases/SetDataSubmissionStatusUseCase";
 import { DeleteDocumentInfoByUploadIdUseCase } from "../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
@@ -15,10 +24,6 @@ import { getD2APiFromInstance } from "../utils/d2-api";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 
 dotenv.config();
-
-console.log("Base URL:", process.env.REACT_APP_DHIS2_BASE_URL);
-console.log("Auth:", process.env.REACT_APP_DHIS2_AUTH);
-console.log("REACT_APP_DHIS2_BASE_URL:", process.env.REACT_APP_DHIS2_BASE_URL);
 
 let instance: Instance;
 let dataStoreClient: DataStoreClient;
@@ -29,6 +34,7 @@ let glassUploadsRepository: GlassUploadsProgramRepository;
 let getSpecificDataSubmission: GetSpecificDataSubmissionUseCase;
 let glassDataSubmissionRepository: GlassDataSubmissionsDefaultRepository;
 let setSubmissionStatus: SetDataSubmissionStatusUseCase;
+let changedBy: StatusChangedBy;
 let deleteDocumentInfoByUploadIdUseCase: DeleteDocumentInfoByUploadIdUseCase;
 
 const moduleName = "AMR";
@@ -73,6 +79,7 @@ const cmd = command({
             long: "period",
             description: "The period ",
         }),
+        reason: deletionReasonOption,
         //moduleId: option({
         //    type: string,
         //     long: "moduleId",
@@ -80,30 +87,13 @@ const cmd = command({
         // })
     },
     handler: async args => {
-        if (!process.env.REACT_APP_DHIS2_BASE_URL)
-            throw new Error("REACT_APP_DHIS2_BASE_URL  must be set in the .env file");
-
-        const token = process.env.REACT_APP_DHIS2_TOKEN_PROD || process.env.REACT_APP_DHIS2_TOKEN;
-
-        if (!token && !process.env.REACT_APP_DHIS2_AUTH)
-            throw new Error(
-                "Either REACT_APP_DHIS2_TOKEN_PROD, REACT_APP_DHIS2_TOKEN, or REACT_APP_DHIS2_AUTH must be set in the .env file"
-            );
-
-        const envVars = token
-            ? { url: process.env.REACT_APP_DHIS2_BASE_URL, token }
-            : (() => {
-                  const auth = process.env.REACT_APP_DHIS2_AUTH!;
-                  const username = auth.split(":")[0] ?? "";
-                  const password = auth.split(":")[1] ?? "";
-                  if (!username || !password)
-                      throw new Error("REACT_APP_DHIS2_AUTH must be in the format 'username:password'");
-                  return { url: process.env.REACT_APP_DHIS2_BASE_URL, auth: { username, password } };
-              })();
+        const envVars = getEnvVars();
+        console.log(`Target instance: ${envVars.url} (auth: ${describeAuth(envVars)})`);
 
         const instance = getInstance(envVars);
         const api = getD2APiFromInstance(instance);
         await warmUpSession(api);
+        changedBy = await getTokenOwner(api);
 
         initializeGlobals(envVars);
 
@@ -170,6 +160,11 @@ const cmd = command({
                     // Delete uploads and associated documents
                     for (const upload of uploads) {
                         try {
+                            await recordDeletionRequest(glassUploadsRepository, {
+                                uploadId: upload.id,
+                                tokenOwner: changedBy,
+                                reason: args.reason,
+                            });
                             await glassUploadsRepository.delete(upload.id).toPromise();
                             const id = await glassDocumentsRepository.delete(upload.fileId).toPromise();
                             await glassDocumentsRepository.deleteDocumentApi(id).toPromise();
@@ -181,7 +176,7 @@ const cmd = command({
                         }
                     }
 
-                    await setSubmissionStatus.execute(dataSubmissionId.id, "NOT_COMPLETED").toPromise();
+                    await setSubmissionStatus.execute(dataSubmissionId.id, "NOT_COMPLETED", changedBy).toPromise();
                 } catch (innerError) {
                     console.error(`Error processing OrgUnit: ${orgUnit.name}, Error: ${innerError}`);
                     throw innerError;

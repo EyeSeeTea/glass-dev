@@ -1,6 +1,6 @@
 import Papa from "papaparse";
 import { Readable } from "stream";
-
+import * as XLSX from "xlsx";
 import { Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
 import consoleLogger from "../../../utils/consoleLogger";
 
@@ -10,8 +10,44 @@ export function getTextValue(row: Row<string>, column: string): string {
     return row[column] || "";
 }
 
+// Cells are read as typed (READ_OPTIONS_NOTE), so a count like "1,567" arrives as text. Only exact thousands
+// groups are accepted: before 1.6.45 the reader also turned "1,5" into 15.
+const THOUSANDS_SEPARATED_WHOLE_NUMBER = /^\d{1,3}(,\d{3})+$/;
+
 export function getNumberValue(row: Row<string>, column: string): number {
-    return +(row[column] || 0);
+    const value = row[column];
+    const text = typeof value === "string" ? value.trim() : "";
+    return THOUSANDS_SEPARATED_WHOLE_NUMBER.test(text) ? +text.replace(/,/g, "") : +(value || 0);
+}
+
+/** As getNumberValue, but a blank or missing cell is null instead of 0. */
+export function getNumberOrNull(row: Row<string>, column: string): number | null {
+    const value = row[column];
+    return value === undefined || value === null || String(value).trim() === "" ? null : getNumberValue(row, column);
+}
+
+/**
+ * Parses a numeric cell, keeping "no value" distinct from zero: a blank or non-numeric cell yields
+ * `undefined`, never a fabricated 0 or a NaN. Both spreadsheet readers (the streaming CSV parser and
+ * the .xlsx reader) share this so the same file yields the same data in either format.
+ */
+export function toNumberOrUndefined(value: unknown): number | undefined {
+    const stringValue = String(value ?? "").trim();
+    if (stringValue === "") return undefined;
+    const numberValue = Number(stringValue);
+    return Number.isFinite(numberValue) ? numberValue : undefined;
+}
+
+// Reads a value from a date column. The spreadsheet reader keeps every cell as the literal text the
+// user typed, so CSV dates arrive as strings (e.g. "2024-10-09") and are passed through untouched —
+// letting date-format validation check exactly what was typed. A true .xlsx date cell instead arrives
+// as an Excel serial *number*, which we convert to an ISO YYYY-MM-DD string. XLSX.SSF.format uses
+// serial arithmetic (no JS Date), so the calendar day is stable regardless of runtime timezone.
+export function getDateValue(row: Row<string>, column: string): string {
+    const value = row[column] as unknown;
+    if (typeof value === "number") return XLSX.SSF.format("yyyy-mm-dd", value);
+    if (typeof value === "string") return value;
+    return "";
 }
 
 export function doesColumnExist(header: string[], column: string): boolean {
@@ -186,7 +222,7 @@ export async function parseCsvBlobInChunks<T>(
                                 return {
                                     key: column.key,
                                     type: column.type,
-                                    value: toNumberOrNull(row[column.key]),
+                                    value: toNumberOrUndefined(row[column.key]),
                                 };
                             }
                         });
@@ -295,6 +331,9 @@ function createReadableInput(fileOrBlob: Blob | File): File | NodeJS.ReadableStr
                 }
             },
         });
+        // Emit text decoded as one UTF-8 stream: papaparse would otherwise decode each 1 MB chunk on its own,
+        // garbling a multi-byte character (e.g. "µ") that falls across a chunk boundary.
+        readable.setEncoding("utf8");
         return readable;
     } else if (!(fileOrBlob instanceof global.File)) {
         throw new Error("In browser environment, input must be a File.");
@@ -312,11 +351,4 @@ function stripUtf8Bom(buffer: Buffer): Buffer {
         return buffer.slice(3);
     }
     return buffer;
-}
-
-function toNumberOrNull(value: unknown): number | null {
-    const stringValue = String(value ?? "").trim();
-    if (stringValue === "") return null;
-    const numberValue = Number(stringValue);
-    return Number.isFinite(numberValue) ? numberValue : null;
 }

@@ -40,6 +40,15 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
     }
 
     save(file: File, module: string): FutureData<string> {
+        // In Node, d2-api's files.upload relies on the `form-data` package, which cannot consume a
+        // web File/Blob (it expects a stream/Buffer/string and calls source.on(...)). Convert the
+        // File to a Buffer and use the buffer-based upload path instead. The browser keeps using the
+        // native files.upload (native File + native FormData).
+        if (typeof window === "undefined") {
+            return Future.fromPromise(file.arrayBuffer()).flatMap(arrayBuffer =>
+                this.saveBuffer(Buffer.from(arrayBuffer), file.name, module)
+            );
+        }
         return Future.join2(
             apiToFuture(
                 this.api.files.upload({
@@ -112,20 +121,19 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
 
     delete(id: string): FutureData<string> {
         return this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS).flatMap(documents => {
-            const document = documents.find(document => document.id === id);
-            if (document) {
-                documents.splice(documents.indexOf(document), 1);
-                return this.dataStoreClient
-                    .saveObject(DataStoreKeys.DOCUMENTS, documents)
-                    .flatMap(() => Future.success(document.id));
-            } else {
-                return Future.error("Document could not be found");
-            }
+            // The list can miss a document: every upload rewrites it whole, so two files attached together can lose
+            // an entry. Nothing reads the list, so a missing entry must not stop the file itself from being deleted.
+            if (!documents.some(document => document.id === id)) return Future.success(id);
+            return this.dataStoreClient
+                .saveObject(
+                    DataStoreKeys.DOCUMENTS,
+                    documents.filter(document => document.id !== id)
+                )
+                .map(() => id);
         });
     }
 
     download(id: string): FutureData<Blob> {
-        console.log("GlassDocumentsDefaultRepository download file id : ", id);
         try {
             return apiToFuture(this.api.files.get(id));
         } catch (error) {

@@ -1,7 +1,7 @@
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { Button, LinearProgress } from "@material-ui/core";
-import React, { Dispatch, SetStateAction, useCallback, useEffect } from "react";
+import React, { Dispatch, SetStateAction, useCallback, useEffect, useMemo } from "react";
 import styled from "styled-components";
 import { Id } from "../../../domain/entities/Base";
 import { QuestionnaireBase, QuestionnairesType } from "../../../domain/entities/Questionnaire";
@@ -22,16 +22,17 @@ import { useCurrentUserGroupsAccess } from "../../hooks/useCurrentUserGroupsAcce
 import { ProgramQuestionnaireForm } from "../new-signal/ProgramQuestionnaireForm";
 import { NamedRef } from "../../../domain/entities/Ref";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
+import { AMR_MODULE_ID } from "../../../domain/entities/GlassMetadataReferences";
 import { useGlassUploadsByModuleOUPeriod } from "../../hooks/useGlassUploadsByModuleOUPeriod";
 import { getCompletedUploads } from "./ListOfDatasets";
 
-const AMR_MODULE_ID = "AVnpk4xiXGG";
 const AMR_MODULE_NAME = "AMR";
 interface QuestionnairesProps {
     setRefetchStatus: Dispatch<SetStateAction<DataSubmissionStatusTypes | undefined>>;
 }
 export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus }) => {
-    const { compositionRoot } = useAppContext();
+    const { compositionRoot, currentUser } = useAppContext();
+    const changedBy = useMemo(() => ({ id: currentUser.id, username: currentUser.username }), [currentUser]);
     const hasCurrentUserCaptureAccess = useGlassCaptureAccess();
     const hasCurrentUserViewAccess = useGlassReadAccess();
     const [questionnaires, updateQuestionnarie, questionnairesType, setRefresh] = useQuestionnaires();
@@ -48,6 +49,11 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
         year
     );
     const { captureAccessGroup } = useCurrentUserGroupsAccess();
+    const snackbar = useSnackbar();
+    const showError = useCallback(
+        (message: string, error: string) => snackbar.error(`${message}: ${error}`),
+        [snackbar]
+    );
     const currentDataSubmissionStatus = useStatusDataSubmission(
         { id: currentModuleAccess.moduleId, name: currentModuleAccess.moduleName },
         orgUnit.id,
@@ -56,7 +62,7 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
     const amrDataSubmissionId = useCurrentDataSubmissionId(AMR_MODULE_ID, AMR_MODULE_NAME, orgUnit.id, currentPeriod);
 
     const setCompleteStatus = useCallback(() => {
-        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "COMPLETE").run(
+        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "COMPLETE", changedBy).run(
             () => {
                 //Triggerring relaod of status in parent
                 setRefetchStatus("COMPLETE");
@@ -71,13 +77,19 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
                         .send(notificationText, notificationText, userGroupsIds, orgUnit.path)
                         .run(
                             () => {},
-                            () => {}
+                            error =>
+                                showError(
+                                    i18n.t("The status was updated but the user groups could not be notified"),
+                                    error
+                                )
                         );
                 }
             },
-            () => {}
+            error => showError(i18n.t("The data submission status could not be updated"), error)
         );
     }, [
+        showError,
+        changedBy,
         captureAccessGroup,
         compositionRoot.notifications,
         compositionRoot.glassDataSubmission,
@@ -110,9 +122,9 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
                         if (completedUploads && completedUploads?.length > 0) setCompleteStatus();
                     } else if (currentModuleAccess.moduleName === "AMR - Individual") {
                         //If AMR-I completes the questionnaire, change status for AMR-agg
-                        compositionRoot.glassDataSubmission.setStatus(amrDataSubmissionId, "COMPLETE").run(
+                        compositionRoot.glassDataSubmission.setStatus(amrDataSubmissionId, "COMPLETE", changedBy).run(
                             () => {},
-                            () => {}
+                            error => showError(i18n.t("The AMR data submission status could not be updated"), error)
                         );
                     }
                 }
@@ -121,23 +133,25 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
                     q => q.id === questionnaireId
                 )?.isMandatory;
                 if (mandatoryQuestionnaireIncomplete) {
-                    compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "NOT_COMPLETED").run(
+                    compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "NOT_COMPLETED", changedBy).run(
                         () => {
                             //Triggerring relaod of status in parent
                             setRefetchStatus("NOT_COMPLETED");
                         },
-                        () => {}
+                        error => showError(i18n.t("The data submission status could not be updated"), error)
                     );
                 } else if (currentModuleAccess.moduleName === "AMR - Individual") {
                     //If AMR-I completes the questionnaire, change status for AMR-agg
-                    compositionRoot.glassDataSubmission.setStatus(amrDataSubmissionId, "NOT_COMPLETED").run(
+                    compositionRoot.glassDataSubmission.setStatus(amrDataSubmissionId, "NOT_COMPLETED", changedBy).run(
                         () => {},
-                        () => {}
+                        error => showError(i18n.t("The AMR data submission status could not be updated"), error)
                     );
                 }
             }
         },
         [
+            showError,
+            changedBy,
             amrDataSubmissionId,
             compositionRoot.glassDataSubmission,
             currentModuleAccess.moduleName,

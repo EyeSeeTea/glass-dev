@@ -80,39 +80,34 @@ export function useBatchedDataSubmissions(props: UsePreviousDataSubmissionsProps
 
     const changeBatchId = useCallback(
         async (event: React.ChangeEvent<{ value: unknown }>) => {
-            const batchId = event.target.value as string;
+            const previousBatchId = batchId;
+            const newBatchId = event.target.value as string;
             const primaryUploadId = localStorage.getItem("primaryUploadId");
             const secondaryUploadId = localStorage.getItem("secondaryUploadId");
-            setBatchId(batchId);
+            setBatchId(newBatchId);
 
-            const upload = (id: string, type: "primary" | "secondary") =>
-                compositionRoot.glassUploads.setBatchId({ id, batchId }).mapError(() => {
-                    console.debug(`error occurred while updating batch id to ${type} upload in datastore`);
-                    setLoading(false);
-                });
+            const upload = (id: string) => compositionRoot.glassUploads.setBatchId({ id, batchId: newBatchId });
+            // The upload record keeps the previous dataset, so the screen goes back to it; the import also refuses
+            // to start while a record names another dataset than the screen.
+            const showError = (error: string) => {
+                snackbar.error(`${i18n.t("The Batch ID could not be saved")}: ${error}`);
+                setBatchId(previousBatchId);
+                setLoading(false);
+            };
 
             if (primaryUploadId) {
                 setLoading(true);
-                upload(primaryUploadId, "primary").run(
-                    () => {
-                        if (secondaryUploadId) {
-                            upload(secondaryUploadId, "secondary").run(
-                                () => setLoading(false),
-                                () => {}
-                            );
-                        } else setLoading(false);
-                    },
-                    () => {}
-                );
+                upload(primaryUploadId).run(() => {
+                    if (secondaryUploadId) {
+                        upload(secondaryUploadId).run(() => setLoading(false), showError);
+                    } else setLoading(false);
+                }, showError);
             } else if (secondaryUploadId) {
                 setLoading(true);
-                upload(secondaryUploadId, "secondary").run(
-                    () => setLoading(false),
-                    () => {}
-                );
+                upload(secondaryUploadId).run(() => setLoading(false), showError);
             }
         },
-        [compositionRoot.glassUploads, setLoading, setBatchId]
+        [batchId, compositionRoot.glassUploads, setLoading, setBatchId, snackbar]
     );
 
     useEffect(() => {

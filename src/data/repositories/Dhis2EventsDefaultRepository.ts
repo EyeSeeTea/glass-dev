@@ -12,10 +12,14 @@ import { trackerPostResponseDefaultError } from "./utils/TrackerPostResponseDefa
 import { TrackerEvent, TrackerEventsPostRequest } from "../../domain/entities/TrackedEntityInstance";
 import { mapTrackerPostRequestToD2TrackerPostRequest } from "./utils/importApiTracker";
 import { ImportStrategy } from "../../domain/entities/data-entry/ImportSummary";
+import { EventsRepository } from "../../domain/repositories/EventsRepository";
+import { waitForJob } from "./utils/waitForJob";
 
-export declare type EventStatus = "ACTIVE" | "COMPLETED" | "VISITED" | "SCHEDULED" | "OVERDUE" | "SKIPPED";
+export type { EventStatus } from "../../domain/entities/EventStatus";
 
-export class Dhis2EventsDefaultRepository {
+const EGASP_EVENTS_PAGE_SIZE = 250;
+
+export class Dhis2EventsDefaultRepository implements EventsRepository {
     private api: D2Api;
 
     constructor(instance: Instance) {
@@ -29,25 +33,20 @@ export class Dhis2EventsDefaultRepository {
                 program: EGASP_PROGRAM_ID,
                 orgUnit,
                 ouMode: "DESCENDANTS",
-                totalPages: true,
-                pageSize: 250,
+                pageSize: EGASP_EVENTS_PAGE_SIZE,
                 page,
             })
             .getData();
     }
 
+    /** Every EGASP event of the org unit: pages are read until one comes back short (no total count needed). */
     async getEGASPEventsByOrgUnitAsync(orgUnit: string): Promise<D2TrackerEvent[]> {
         const eventsByOU: D2TrackerEvent[] = [];
-        let page = 1;
-        let result;
-
-        do {
-            result = await this.getEGASPEvents(orgUnit, page);
+        for (let page = 1; ; page++) {
+            const result = await this.getEGASPEvents(orgUnit, page);
             eventsByOU.push(...result.instances);
-            page++;
-        } while (result.page >= page);
-
-        return eventsByOU;
+            if (result.instances.length < EGASP_EVENTS_PAGE_SIZE) return eventsByOU;
+        }
     }
 
     getEGASPEventsByOrgUnit(orgUnit: string): FutureData<TrackerEvent[]> {
@@ -58,7 +57,7 @@ export class Dhis2EventsDefaultRepository {
         return apiToFuture(
             this.api.tracker.postAsync({ importStrategy: action }, mapTrackerPostRequestToD2TrackerPostRequest(events))
         ).flatMap(response => {
-            return apiToFuture(this.api.system.waitFor("TRACKER_IMPORT_JOB", response.response.id)).flatMap(result => {
+            return waitForJob(this.api, "TRACKER_IMPORT_JOB", response.response.id).flatMap(result => {
                 if (result) {
                     return Future.success(result);
                 } else {

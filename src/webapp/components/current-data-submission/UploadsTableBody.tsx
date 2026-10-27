@@ -1,5 +1,14 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { Backdrop, TableBody, TableCell, TableRow, Button, DialogContent, Typography } from "@material-ui/core";
+import {
+    Backdrop,
+    TableBody,
+    TableCell,
+    TableRow,
+    Button,
+    DialogContent,
+    TextField,
+    Typography,
+} from "@material-ui/core";
 import styled from "styled-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import dayjs from "dayjs";
@@ -29,7 +38,7 @@ import { useGlassModule } from "../../hooks/useGlassModule";
 import { Id } from "../../../domain/entities/Ref";
 import { useQuestionnaires } from "./Questionnaires";
 import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
-import { GlassUploads } from "../../../domain/entities/GlassUploads";
+import { GlassUploads, secondaryUploadMayHoldValues } from "../../../domain/entities/GlassUploads";
 import { GlassAsyncUpload } from "../../../domain/entities/GlassAsyncUploads";
 
 export interface UploadsTableBodyProps {
@@ -53,7 +62,8 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     setIsDatasetMarkAsCompleted,
     setRefetchStatus,
 }) => {
-    const { compositionRoot } = useAppContext();
+    const { compositionRoot, currentUser } = useAppContext();
+    const changedBy = useMemo(() => ({ id: currentUser.id, username: currentUser.username }), [currentUser]);
     const snackbar = useSnackbar();
 
     const [loading, setLoading] = useState<boolean>(false);
@@ -61,6 +71,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     const [completeOpen, setCompleteOpen] = React.useState(false);
     const [importSummaryErrorsToShow, setImportSummaryErrorsToShow] = React.useState<ImportSummaryErrors | null>(null);
     const [rowToDelete, setRowToDelete] = useState<UploadsDataItem>();
+    const [deleteReason, setDeleteReason] = useState("");
     const [rowToComplete, setRowToComplete] = useState<UploadsDataItem>();
 
     const { currentPeriod } = useCurrentPeriodContext();
@@ -78,6 +89,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     const [questionnaires] = useQuestionnaires();
     const showDeleteConfirmationDialog = (rowToDelete: UploadsDataItem) => {
         setRowToDelete(rowToDelete);
+        setDeleteReason("");
         setDeleteOpen(true);
     };
 
@@ -105,7 +117,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                 document.body.appendChild(downloadSimulateAnchor);
                 downloadSimulateAnchor.click();
             },
-            () => {}
+            error => snackbar.error(`${i18n.t("Error downloading file")}: ${error}`)
         );
     };
 
@@ -188,6 +200,8 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     const deleteDataset = useCallback(() => {
         if (!rowToDelete || asyncDeletionsState.kind !== "loaded" || currentModule.kind !== "loaded") return;
 
+        const isDryRunReq = !!moduleProperties.get(currentModuleAccess.moduleName)?.isDryRunReq;
+
         if (
             moduleProperties.get(currentModuleAccess.moduleName)?.hasAsyncDeletion &&
             currentModule.data.maxNumberOfRowsToSyncDeletion &&
@@ -220,24 +234,17 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                 }).run(
                     ({ primaryArrayBuffer, secondaryArrayBuffer }) => {
                         if (primaryFileToDelete && primaryArrayBuffer) {
-                            //If the file is in uploaded status then, data values have not been imported.
-                            //No need for deletion
-
                             Future.joinObj({
-                                deletePrimaryFileSummary:
-                                    primaryFileToDelete.status.toLowerCase() !== "uploaded" ||
-                                    !moduleProperties.get(currentModuleAccess.moduleName)?.isDryRunReq
-                                        ? compositionRoot.fileSubmission.deletePrimaryFile(
-                                              currentModule.data,
-                                              primaryFileToDelete,
-                                              primaryArrayBuffer,
-                                              false
-                                          )
-                                        : Future.success(undefined),
+                                deletePrimaryFileSummary: compositionRoot.fileSubmission.deletePrimaryFile(
+                                    currentModule.data,
+                                    primaryFileToDelete,
+                                    primaryArrayBuffer,
+                                    false
+                                ),
                                 deleteSecondaryFileSummary:
                                     secondaryFileToDelete &&
-                                    secondaryFileToDelete.status.toLowerCase() !== "uploaded" &&
-                                    secondaryArrayBuffer
+                                    secondaryArrayBuffer &&
+                                    secondaryUploadMayHoldValues(secondaryFileToDelete.status, isDryRunReq)
                                         ? compositionRoot.fileSubmission.deleteSecondaryFile(
                                               currentModule.data,
                                               secondaryFileToDelete,
@@ -271,15 +278,11 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                         } else {
                                             const itemsDeleted =
                                                 currentModuleAccess.moduleName === "AMC" ? "products" : "rows";
-                                            let message = `${
-                                                primaryFileToDelete?.rows || primaryFileToDelete?.records
-                                            } ${itemsDeleted} deleted for ${
+                                            let message = `${primaryFileToDelete?.rows} ${itemsDeleted} deleted for ${
                                                 moduleProperties.get(currentModuleAccess.moduleName)?.primaryFileType
                                             } file`;
                                             if (currentModuleAccess.moduleName === "AMC") {
-                                                message = `${
-                                                    primaryFileToDelete?.rows || primaryFileToDelete?.records
-                                                } ${itemsDeleted} deleted for ${
+                                                message = `${primaryFileToDelete?.rows} ${itemsDeleted} deleted for ${
                                                     moduleProperties.get(currentModuleAccess.moduleName)
                                                         ?.primaryFileType
                                                 } file and its corresponding calculated substance consumption data if any`;
@@ -287,9 +290,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                             if (secondaryFileToDelete && deleteSecondaryFileSummary) {
                                                 message =
                                                     message +
-                                                    ` and ${
-                                                        secondaryFileToDelete.rows || secondaryFileToDelete.records
-                                                    } rows deleted for ${
+                                                    ` and ${secondaryFileToDelete.rows} rows deleted for ${
                                                         moduleProperties.get(currentModuleAccess.moduleName)
                                                             ?.secondaryFileType
                                                     } file.`;
@@ -357,8 +358,8 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                     secondaryArrayBuffer => {
                         if (
                             secondaryFileToDelete &&
-                            secondaryFileToDelete.status.toLowerCase() !== "uploaded" &&
-                            secondaryArrayBuffer
+                            secondaryArrayBuffer &&
+                            secondaryUploadMayHoldValues(secondaryFileToDelete.status, isDryRunReq)
                         ) {
                             compositionRoot.fileSubmission
                                 .deleteSecondaryFile(
@@ -387,7 +388,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                             const itemsDeleted =
                                                 currentModuleAccess.moduleName === "AMC" ? "substances" : "rows";
                                             const message = ` ${
-                                                secondaryFileToDelete.rows || secondaryFileToDelete.records
+                                                secondaryFileToDelete.rows
                                             } ${itemsDeleted} deleted for ${
                                                 moduleProperties.get(currentModuleAccess.moduleName)?.secondaryFileType
                                             } file.`;
@@ -479,21 +480,40 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
             return;
 
         const isRowInAsyncUploads = isSetToBeUploadedAsync(rowToDelete);
+        const uploadIds = getPrimaryAndSecondaryUploadIdsByUploadDataItem(rowToDelete);
 
-        if (isRowInAsyncUploads) {
-            compositionRoot.glassUploads.removeAsyncUploadById(rowToDelete.id).run(
+        // Who asks for the deletion and why is written on the upload events before anything is deleted.
+        compositionRoot.glassUploads
+            .requestDeletion({
+                uploadIds: uploadIds.length > 0 ? uploadIds : [rowToDelete.id],
+                requestedBy: currentUser.username,
+                reason: deleteReason,
+            })
+            .run(
                 () => {
-                    deleteDataset();
+                    if (isRowInAsyncUploads) {
+                        compositionRoot.glassUploads.removeAsyncUploadById(rowToDelete.id).run(
+                            () => {
+                                deleteDataset();
+                            },
+                            error => {
+                                snackbar.error(i18n.t("Error occurred when removing async uploads"));
+                                console.debug("Error occurred when removing async uploads: " + error);
+                            }
+                        );
+                    } else {
+                        deleteDataset();
+                    }
                 },
                 error => {
-                    snackbar.error(i18n.t("Error occurred when removing async uploads"));
-                    console.debug("Error occurred when removing async uploads: " + error);
+                    snackbar.error(i18n.t("Error occurred when recording the deletion request, nothing was deleted"));
+                    console.debug("Error occurred when recording the deletion request: " + error);
                 }
             );
-        } else {
-            deleteDataset();
-        }
     }, [
+        currentUser.username,
+        deleteReason,
+        getPrimaryAndSecondaryUploadIdsByUploadDataItem,
         asyncDeletionsState.kind,
         compositionRoot.glassUploads,
         currentModule.kind,
@@ -510,7 +530,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
 
     const setDataSubmissionAsCompleted = useCallback(
         (row: UploadsDataItem) => {
-            return compositionRoot.glassDataSubmission.setStatus(row.dataSubmission, "COMPLETE").run(
+            return compositionRoot.glassDataSubmission.setStatus(row.dataSubmission, "COMPLETE", changedBy).run(
                 () => {
                     setIsDatasetMarkAsCompleted && setIsDatasetMarkAsCompleted(true);
                     setLoading(false);
@@ -527,6 +547,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
             );
         },
         [
+            changedBy,
             compositionRoot.glassDataSubmission,
             refreshUploads,
             refreshAsyncUploads,
@@ -664,6 +685,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                         moduleProperties.get(currentModuleAccess.moduleName)?.deleteConfirmation.title
                                     }
                                     onSave={manageDeleteDataset}
+                                    disableSave={!deleteReason.trim()}
                                     onCancel={hideDeleteConfirmationDialog}
                                     saveText={i18n.t("Ok")}
                                     cancelText={i18n.t("Cancel")}
@@ -677,6 +699,14 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                                     .description
                                             }
                                         </Typography>
+                                        <TextField
+                                            label={i18n.t("Reason for deleting (required)")}
+                                            value={deleteReason}
+                                            onChange={event => setDeleteReason(event.target.value)}
+                                            multiline
+                                            fullWidth
+                                            margin="normal"
+                                        />
                                     </DialogContent>
                                 </ConfirmationDialog>
                                 <ImportSummaryErrorsDialog
@@ -707,8 +737,9 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                     {rows.map((row: UploadsDataItem) => (
                         <TableRow key={row.id} onClick={() => handleShowImportSummaryErrors(row)}>
                             <TableCell>{row.uploadDate ? dayjs(row.uploadDate).format("DD-MM-YYYY") : ""}</TableCell>
+                            <TableCell>{row.uploadedBy ?? i18n.t("Not recorded")}</TableCell>
                             <TableCell>{row.period}</TableCell>
-                            <TableCell>{row?.records || row?.rows}</TableCell>
+                            <TableCell>{row?.rows}</TableCell>
                             <TableCell>{row.fileType}</TableCell>
                             {moduleProperties.get(currentModuleAccess.moduleName)?.isbatchReq && (
                                 <TableCell style={{ opacity: 0.5 }}>{row.batchId}</TableCell>
@@ -733,21 +764,34 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                             <TableCell style={{ opacity: 0.5 }}>
                                 {currentDataSubmissionStatus.kind === "loaded" &&
                                 asyncDeletionsState.kind === "loaded" ? (
-                                    <Button
-                                        onClick={e => {
-                                            e.stopPropagation();
-                                            showDeleteConfirmationDialog(row);
-                                        }}
-                                        disabled={isDeletedDisabled(row)}
-                                    >
-                                        {isAlreadyMarkedToBeDeleted(row) ? (
-                                            i18n.t("Marked to be deleted")
-                                        ) : hasErrorAsyncDeleting(row) ? (
-                                            i18n.t("There was an error deleting this file. Admin needs to check.")
-                                        ) : (
-                                            <DeleteOutline />
-                                        )}
-                                    </Button>
+                                    <>
+                                        <Button
+                                            onClick={e => {
+                                                e.stopPropagation();
+                                                showDeleteConfirmationDialog(row);
+                                            }}
+                                            disabled={isDeletedDisabled(row)}
+                                        >
+                                            {isAlreadyMarkedToBeDeleted(row) ? (
+                                                i18n.t("Marked to be deleted")
+                                            ) : hasErrorAsyncDeleting(row) ? (
+                                                i18n.t("There was an error deleting this file. Admin needs to check.")
+                                            ) : (
+                                                <DeleteOutline />
+                                            )}
+                                        </Button>
+                                        {row.deletionRequest &&
+                                            (isAlreadyMarkedToBeDeleted(row) || hasErrorAsyncDeleting(row)) && (
+                                                <Typography variant="caption" display="block">
+                                                    {i18n.t("Deletion requested by {{user}} on {{date}}", {
+                                                        user: row.deletionRequest.requestedBy,
+                                                        date: dayjs(row.deletionRequest.requestedAt).format(
+                                                            "DD-MM-YYYY"
+                                                        ),
+                                                    })}
+                                                </Typography>
+                                            )}
+                                    </>
                                 ) : (
                                     <CircularProgress size={20} />
                                 )}

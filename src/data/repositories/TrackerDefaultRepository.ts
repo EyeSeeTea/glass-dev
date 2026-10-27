@@ -7,7 +7,7 @@ import { TrackerRepository } from "../../domain/repositories/TrackerRepository";
 import { ImportStrategy } from "../../domain/entities/data-entry/DataValuesSaveSummary";
 import { apiToFuture } from "../../utils/futures";
 import { TrackerPostResponse } from "@eyeseetea/d2-api/api/tracker";
-import { importApiTracker } from "./utils/importApiTracker";
+import { importApiTracker, retryOnTransientError } from "./utils/importApiTracker";
 import { Id } from "../../domain/entities/Ref";
 import { TrackerPostRequest } from "../../domain/entities/TrackedEntityInstance";
 
@@ -21,7 +21,7 @@ export class TrackerDefaultRepository implements TrackerRepository {
 
     import(
         req: TrackerPostRequest,
-        options: { action: ImportStrategy; async?: boolean; skipSideEffects?: boolean }
+        options: { action: ImportStrategy; async?: boolean; skipSideEffects?: boolean; retryTransientErrors?: boolean }
     ): FutureData<TrackerPostResponse> {
         console.log("Importing tracker data with action:", options.action);
         return importApiTracker(this.api, req, options);
@@ -56,6 +56,37 @@ export class TrackerDefaultRepository implements TrackerRepository {
         ).flatMap(trackedEntitiesIds => Future.success(_.flatten(trackedEntitiesIds)));
     }
 
+    // Looked up by tracked entity type, not program, so a tracked entity is found even without an enrollment.
+    getExistingTrackedEntities(
+        trackedEntityIds: Id[],
+        trackedEntityType: Id
+    ): FutureData<{ trackedEntity: Id; orgUnit: Id }[]> {
+        type Found = { trackedEntity: Id; orgUnit: Id };
+        type Response = { instances?: Found[]; trackedEntities?: Found[] };
+
+        return Future.sequential(
+            _.chunk(trackedEntityIds, CHUNKED_SIZE).map(idsChunk =>
+                apiToFuture(
+                    retryOnTransientError(() =>
+                        this.api.get<Response>("/tracker/trackedEntities", {
+                            trackedEntity: idsChunk.join(";"),
+                            trackedEntityType,
+                            fields: "trackedEntity,orgUnit",
+                            pageSize: CHUNKED_SIZE,
+                            ouMode: "ALL",
+                        })
+                    )
+                ).flatMap(response => {
+                    // An unexpected answer must never be read as "none of these exist".
+                    const found = response.trackedEntities ?? response.instances;
+                    return Array.isArray(found)
+                        ? Future.success<Found[], string>(found)
+                        : Future.error<string, Found[]>("Unexpected response when looking up tracked entities");
+                })
+            )
+        ).map(_.flatten);
+    }
+
     getExistingEventsIdsByIds(eventIds: Id[], programId: Id): FutureData<Id[]> {
         const chunkedEventIds = _(eventIds).chunk(CHUNKED_SIZE).value();
         return Future.sequential(
@@ -86,9 +117,6 @@ export class TrackerDefaultRepository implements TrackerRepository {
     }
 
     public getProgramMetadata(programID: string, programStageId: string): FutureData<any> {
-        console.log("Fetching program metadata for program ID:", programID);
-        console.log("Fetching program metadata for programStageId ID:", programStageId);
-        console.log("API base URL:", (this.api as any)?.http?.baseUrl || (this.api as any)?.baseUrl);
         return apiToFuture(
             this.api.models.programs.get({
                 fields: {
@@ -102,6 +130,8 @@ export class TrackerDefaultRepository implements TrackerRepository {
                                 name: true,
                                 code: true,
                                 valueType: true,
+                                optionSetValue: true,
+                                optionSet: { options: { name: true, code: true } },
                             },
                         },
                     },
@@ -119,7 +149,6 @@ export class TrackerDefaultRepository implements TrackerRepository {
                 filter: { id: { eq: programID } },
             })
         ).map(response => {
-            console.log("Program metadata fetched for program ID:", programID);
             const programStage = response.objects[0]?.programStages.find(ps => ps.id === programStageId);
             return {
                 programAttributes: response.objects[0]?.programTrackedEntityAttributes.map(

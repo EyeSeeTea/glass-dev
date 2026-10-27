@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from "react";
 import { Backdrop, Button, CircularProgress, Typography } from "@material-ui/core";
 import { BlockingErrors } from "./BlockingErrors";
+import { OtherFileErrorsNotice } from "./OtherFileErrorsNotice";
 import styled from "styled-components";
 import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import { NonBlockingWarnings } from "./NonBlockingWarnings";
@@ -9,13 +10,16 @@ import CloudDownload from "@material-ui/icons/CloudDownload";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
-import { Future } from "../../../domain/entities/Future";
+import { Future, FutureData } from "../../../domain/entities/Future";
 import { ImportSummary } from "../../../domain/entities/data-entry/ImportSummary";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { useCurrentOrgUnitContext } from "../../contexts/current-orgUnit-context";
 import { SupportButtons } from "./SupportButtons";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
+import { csvTextCell } from "../../utils/csv";
+import { importWithImportedStatusFirst } from "../../../domain/usecases/data-entry/amr/importWithImportedStatusFirst";
+import { uploadBatchMismatches } from "../../../domain/usecases/data-entry/amr/uploadBatchMismatches";
 
 interface ConsistencyChecksProps {
     changeStep: (step: number) => void;
@@ -52,11 +56,17 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
         setFileType(fileType);
     };
 
+    const moduleProps = moduleProperties.get(currentModuleAccess.moduleName);
+    const hasFileTabs = !!moduleProps?.isSecondaryFileApplicable && !moduleProps?.isSingleFileTypePerSubmission;
+
+    const showErrorListNotSaved = (error: string) =>
+        snackbar.error(`${i18n.t("The list of errors found in the file could not be saved")}: ${error}`);
+
     const downloadErrorsClick = useCallback(() => {
         const csvContent = [
             Object.keys(primaryFileImportSummary?.blockingErrors[0] ?? {}).join(","),
             ...(primaryFileImportSummary?.blockingErrors.map(
-                ({ error, count, lines }) => `"${error}",${count},"${lines?.join(";")}"`
+                ({ error, count, lines }) => `${csvTextCell(error)},${count},${csvTextCell(lines?.join(";"))}`
             ) ?? []),
         ].join("\n");
 
@@ -97,8 +107,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     changeStep(3);
                                     setImportLoading(false);
                                 },
-                                () => {
-                                    snackbar.error(i18n.t("Failed to set upload status"));
+                                error => {
+                                    snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
                                     setImportLoading(false);
                                 }
                             );
@@ -107,8 +117,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                         setImportLoading(false);
                     }
                 },
-                () => {
-                    snackbar.error(i18n.t("Failed to set upload status"));
+                error => {
+                    snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
                     setImportLoading(false);
                 }
             );
@@ -146,11 +156,32 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
             () => {
                 setUploadStatus(primaryUploadId, secondaryUploadId, status);
             },
-            () => {
+            error => {
+                showErrorListNotSaved(error);
                 setUploadStatus(primaryUploadId, secondaryUploadId, status);
             }
         );
     };
+
+    const deleteFileValues = (uploadId: string, file: File, fileRole: "primary" | "secondary"): FutureData<void> =>
+        Future.joinObj({
+            module: compositionRoot.glassModules.getByName(
+                currentOrgUnitAccess.orgUnitId,
+                currentModuleAccess.moduleName
+            ),
+            upload: compositionRoot.glassUploads.getById(uploadId),
+            arrayBuffer: Future.fromPromise(file.arrayBuffer()),
+        })
+            .flatMap(({ module, upload, arrayBuffer }) =>
+                fileRole === "primary"
+                    ? compositionRoot.fileSubmission.deletePrimaryFile(module, upload, arrayBuffer, false)
+                    : compositionRoot.fileSubmission.deleteSecondaryFile(module, upload, arrayBuffer, false)
+            )
+            .flatMap(summary =>
+                summary.status === "ERROR"
+                    ? Future.error(i18n.t("The data could not be deleted"))
+                    : Future.success(undefined)
+            );
 
     const runCalculations = useCallback(
         (primaryUploadId: string | null, secondaryUploadId: string | null) => {
@@ -174,9 +205,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     })
                                     .run(
                                         () => {},
-                                        () => {
-                                            console.error("Failed to set upload status to VALIDATED");
-                                        }
+                                        error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
                                     );
                             } else {
                                 snackbar.error(i18n.t("Failed to calculate consumption data"));
@@ -189,9 +218,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     })
                                     .run(
                                         () => {},
-                                        () => {
-                                            console.error("Failed to set upload status to IMPORTED");
-                                        }
+                                        error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
                                     );
                             }
                             console.debug(importSummary);
@@ -212,9 +239,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 })
                                 .run(
                                     () => {},
-                                    () => {
-                                        console.error("Failed to set upload status to IMPORTED");
-                                    }
+                                    error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
                                 );
                         }
                     );
@@ -238,9 +263,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     })
                                     .run(
                                         () => {},
-                                        () => {
-                                            console.error("Failed to set upload status to VALIDATED");
-                                        }
+                                        error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
                                     );
                             } else {
                                 snackbar.error(i18n.t("Failed to calculate consumption data"));
@@ -253,9 +276,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     })
                                     .run(
                                         () => {},
-                                        () => {
-                                            console.error("Failed to set upload status to IMPORTED");
-                                        }
+                                        error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
                                     );
                             }
                             console.debug(importSummary);
@@ -276,9 +297,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 })
                                 .run(
                                     () => {},
-                                    () => {
-                                        console.error("Failed to set upload status to IMPORTED");
-                                    }
+                                    error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
                                 );
                         }
                     );
@@ -296,81 +315,128 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
 
     const continueClick = () => {
         if (primaryFile && moduleProperties.get(currentModuleAccess.moduleName)?.isDryRunReq) {
+            const primaryUploadId = localStorage.getItem("primaryUploadId");
+            const secondaryUploadId = secondaryFile ? localStorage.getItem("secondaryUploadId") : null;
+            if (!primaryUploadId) {
+                console.error("Real import not started: no primaryUploadId in localStorage");
+                snackbar.error(
+                    i18n.t("The upload could not be started. Please reload the page and upload the files again.")
+                );
+                return;
+            }
+
             setImportLoading(true);
+            const uploadIds = secondaryUploadId ? [primaryUploadId, secondaryUploadId] : [primaryUploadId];
 
-            Future.joinObj({
-                importPrimaryFileSummary: compositionRoot.fileSubmission.primaryFile(
-                    currentModuleAccess.moduleName,
-                    primaryFile,
-                    batchId,
-                    currentPeriod,
-                    "CREATE_AND_UPDATE",
-                    currentOrgUnitAccess.orgUnitId,
-                    currentOrgUnitAccess.orgUnitName,
-                    currentOrgUnitAccess.orgUnitCode,
-                    false,
-                    "",
-                    allCountries
-                ),
-                importSecondaryFileSummary: secondaryFile
-                    ? compositionRoot.fileSubmission.secondaryFile(
-                          secondaryFile,
-                          batchId,
-                          currentModuleAccess.moduleName,
-                          currentPeriod,
-                          "CREATE_AND_UPDATE",
-                          currentOrgUnitAccess.orgUnitId,
-                          currentOrgUnitAccess.orgUnitName,
-                          currentOrgUnitAccess.orgUnitCode,
-                          false,
-                          ""
-                      )
-                    : Future.success(undefined),
-            }).run(
-                ({ importPrimaryFileSummary, importSecondaryFileSummary }) => {
-                    /* eslint-disable no-console */
-                    console.log({ importPrimaryFileSummary });
-                    console.log({ importSecondaryFileSummary });
+            const startImport = () =>
+                importWithImportedStatusFirst({
+                    uploadIds,
+                    setStatus: (id, status) => compositionRoot.glassUploads.setStatus({ id, status }),
+                    runImport: () =>
+                        Future.joinObj({
+                            importPrimaryFileSummary: compositionRoot.fileSubmission.primaryFile(
+                                currentModuleAccess.moduleName,
+                                primaryFile,
+                                batchId,
+                                currentPeriod,
+                                "CREATE_AND_UPDATE",
+                                currentOrgUnitAccess.orgUnitId,
+                                currentOrgUnitAccess.orgUnitName,
+                                currentOrgUnitAccess.orgUnitCode,
+                                false,
+                                "",
+                                allCountries
+                            ),
+                            importSecondaryFileSummary: secondaryFile
+                                ? compositionRoot.fileSubmission.secondaryFile(
+                                      secondaryFile,
+                                      batchId,
+                                      currentModuleAccess.moduleName,
+                                      currentPeriod,
+                                      "CREATE_AND_UPDATE",
+                                      currentOrgUnitAccess.orgUnitId,
+                                      currentOrgUnitAccess.orgUnitName,
+                                      currentOrgUnitAccess.orgUnitCode,
+                                      false,
+                                      ""
+                                  )
+                                : Future.success(undefined),
+                        }),
+                    removeImportedValues: () =>
+                        Future.sequential([
+                            deleteFileValues(primaryUploadId, primaryFile, "primary"),
+                            ...(secondaryUploadId && secondaryFile
+                                ? [deleteFileValues(secondaryUploadId, secondaryFile, "secondary")]
+                                : []),
+                        ])
+                            .toVoid()
+                            .mapError(error => {
+                                console.error(`Clean-up after the failed import did not finish: ${error}`);
+                                return error;
+                            }),
+                }).run(
+                    ({ importPrimaryFileSummary, importSecondaryFileSummary }) => {
+                        setPrimaryFileImportSummary(importPrimaryFileSummary);
 
-                    const primaryUploadId = localStorage.getItem("primaryUploadId");
-
-                    setPrimaryFileImportSummary(importPrimaryFileSummary);
-
-                    if (importSecondaryFileSummary) {
-                        setSecondaryFileImportSummary(importSecondaryFileSummary);
-                    }
-                    const secondaryUploadId = localStorage.getItem("secondaryUploadId");
-                    if (primaryUploadId) {
-                        if (importPrimaryFileSummary.blockingErrors.length === 0) {
-                            setUploadStatusAndSaveErrors(
-                                primaryUploadId,
-                                secondaryUploadId,
-                                "VALIDATED",
-                                importPrimaryFileSummary,
-                                importSecondaryFileSummary
-                            );
-                        } else {
-                            setUploadStatusAndSaveErrors(
-                                primaryUploadId,
-                                secondaryUploadId,
-                                "IMPORTED",
-                                importPrimaryFileSummary,
-                                importSecondaryFileSummary
-                            );
+                        if (importSecondaryFileSummary) {
+                            setSecondaryFileImportSummary(importSecondaryFileSummary);
                         }
-                    }
-                },
-                error => {
-                    setPrimaryFileImportSummary({
-                        status: "ERROR",
-                        importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
-                        nonBlockingErrors: [],
-                        blockingErrors: [{ error: error, count: 1 }],
-                    });
+                        // RIS and SAMPLE are one batch: an error in either file keeps both uploads IMPORTED.
+                        const hasBlockingErrors = [importPrimaryFileSummary, importSecondaryFileSummary].some(
+                            summary => (summary?.blockingErrors.length ?? 0) > 0
+                        );
+                        setUploadStatusAndSaveErrors(
+                            primaryUploadId,
+                            secondaryUploadId,
+                            hasBlockingErrors ? "IMPORTED" : "VALIDATED",
+                            importPrimaryFileSummary,
+                            importSecondaryFileSummary
+                        );
+                    },
+                    ({ error, dataMayRemain }) => {
+                        const message = dataMayRemain
+                            ? i18n.t(
+                                  "The import stopped and some data may have been saved. Delete this upload in the list of uploads, then upload the files again."
+                              )
+                            : i18n.t(
+                                  "The import could not start, so nothing was saved. Please upload the files again."
+                              );
 
-                    setImportLoading(false);
-                }
-            );
+                        setPrimaryFileImportSummary({
+                            status: "ERROR",
+                            importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
+                            nonBlockingErrors: [],
+                            blockingErrors: [{ error: `${message} (${error})`, count: 1 }],
+                        });
+
+                        setImportLoading(false);
+                    }
+                );
+
+            // Checked before anything is written: a refusal inside the import would run its clean-up.
+            const refuse = (reason: string) => {
+                setPrimaryFileImportSummary({
+                    status: "ERROR",
+                    importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
+                    nonBlockingErrors: [],
+                    blockingErrors: [
+                        {
+                            error: `${i18n.t(
+                                "The dataset of this upload could not be confirmed, so nothing was imported. Delete this upload in the list of uploads, then upload the files again."
+                            )} (${reason})`,
+                            count: 1,
+                        },
+                    ],
+                });
+                setImportLoading(false);
+            };
+            if (!moduleProps?.isbatchReq) startImport();
+            else
+                Future.sequential(uploadIds.map(id => compositionRoot.glassUploads.getById(id))).run(uploads => {
+                    const mismatches = uploadBatchMismatches(uploads, batchId);
+                    if (mismatches.length > 0) refuse(mismatches.join("; "));
+                    else startImport();
+                }, refuse);
         } else if (secondaryFile && moduleProperties.get(currentModuleAccess.moduleName)?.isExternalSecondaryFile) {
             setImportLoading(true);
 
@@ -406,10 +472,9 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 },
                             };
 
-                            compositionRoot.glassUploads.saveImportSummaryErrorsOfFiles(params).run(
-                                () => {},
-                                () => {}
-                            );
+                            compositionRoot.glassUploads
+                                .saveImportSummaryErrorsOfFiles(params)
+                                .run(() => {}, showErrorListNotSaved);
 
                             if (importSecondaryFileSummary.blockingErrors.length === 0 && secondaryUploadId) {
                                 compositionRoot.glassUploads
@@ -419,7 +484,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                             changeStep(3);
                                             setImportLoading(false);
                                         },
-                                        () => {
+                                        error => {
+                                            snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
                                             setImportLoading(false);
                                         }
                                     );
@@ -431,7 +497,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                             () => {
                                                 setImportLoading(false);
                                             },
-                                            () => {
+                                            error => {
+                                                snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
                                                 setImportLoading(false);
                                             }
                                         );
@@ -504,23 +571,28 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                     )}
                 </Typography>
             </div>
-            {moduleProperties.get(currentModuleAccess.moduleName)?.isSecondaryFileApplicable &&
-                !moduleProperties.get(currentModuleAccess.moduleName)?.isSingleFileTypePerSubmission && (
-                    <div className="toggles">
-                        <Button
-                            onClick={() => changeType("primary")}
-                            className={fileType === "primary" ? "current" : ""}
-                        >
-                            {i18n.t(`${moduleProperties.get(currentModuleAccess.moduleName)?.primaryFileType} File`)}
-                        </Button>
-                        <Button
-                            onClick={() => changeType("secondary")}
-                            className={fileType === "secondary" ? "current" : ""}
-                        >
-                            {i18n.t(`${moduleProperties.get(currentModuleAccess.moduleName)?.secondaryFileType} File`)}
-                        </Button>
-                    </div>
-                )}
+            {hasFileTabs && (
+                <OtherFileErrorsNotice
+                    moduleName={currentModuleAccess.moduleName}
+                    openTab={fileType === "secondary" ? "secondary" : "primary"}
+                    primaryFileImportSummary={primaryFileImportSummary}
+                    secondaryFileImportSummary={secondaryFileImportSummary}
+                    onShow={changeType}
+                />
+            )}
+            {hasFileTabs && (
+                <div className="toggles">
+                    <Button onClick={() => changeType("primary")} className={fileType === "primary" ? "current" : ""}>
+                        {i18n.t(`${moduleProperties.get(currentModuleAccess.moduleName)?.primaryFileType} File`)}
+                    </Button>
+                    <Button
+                        onClick={() => changeType("secondary")}
+                        className={fileType === "secondary" ? "current" : ""}
+                    >
+                        {i18n.t(`${moduleProperties.get(currentModuleAccess.moduleName)?.secondaryFileType} File`)}
+                    </Button>
+                </div>
+            )}
             {renderTypeContent(
                 fileType,
                 currentModuleAccess.moduleName,

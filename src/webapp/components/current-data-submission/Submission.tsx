@@ -4,7 +4,7 @@ import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import styled from "styled-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
-import { ConfirmationDialog } from "@eyeseetea/d2-ui-components";
+import { ConfirmationDialog, useSnackbar } from "@eyeseetea/d2-ui-components";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentDataSubmissionId } from "../../hooks/useCurrentDataSubmissionId";
 import { useCurrentOrgUnitContext } from "../../contexts/current-orgUnit-context";
@@ -18,7 +18,9 @@ interface SubmissionProps {
 }
 
 export const Submission: React.FC<SubmissionProps> = ({ setRefetchStatus, setCurrentStep }) => {
-    const { compositionRoot } = useAppContext();
+    const { compositionRoot, currentUser } = useAppContext();
+    const snackbar = useSnackbar();
+    const changedBy = { id: currentUser.id, username: currentUser.username };
     const [open, setOpen] = React.useState(false);
     const [isLoading, setIsLoading] = React.useState(false);
 
@@ -44,7 +46,7 @@ export const Submission: React.FC<SubmissionProps> = ({ setRefetchStatus, setCur
 
     const updateDataSubmissionStatus = () => {
         setIsLoading(true);
-        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "PENDING_APPROVAL").run(
+        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "PENDING_APPROVAL", changedBy).run(
             () => {
                 //Triggerring reload of status in parent
                 setRefetchStatus("PENDING_APPROVAL");
@@ -58,19 +60,25 @@ export const Submission: React.FC<SubmissionProps> = ({ setRefetchStatus, setCur
                     });
 
                     const userGroupsIds = [...approveAccessGroups, ...captureAccessGroups];
-                    const notificationText = `The data submission for ${currentModuleAccess.moduleName} module for year ${currentPeriod} and country ${currentOrgUnitAccess.orgUnitName} has changed to WAITING WHO APROVAL`;
+                    const notificationText = `The data submission for ${currentModuleAccess.moduleName} module for year ${currentPeriod} and country ${currentOrgUnitAccess.orgUnitName} has changed to WAITING WHO APPROVAL`;
                     compositionRoot.notifications
                         .send(notificationText, notificationText, userGroupsIds, currentOrgUnitAccess.orgUnitPath)
                         .run(
                             () => {},
-                            () => {}
+                            error =>
+                                snackbar.error(
+                                    `${i18n.t(
+                                        "The status was updated but the user groups could not be notified"
+                                    )}: ${error}`
+                                )
                         );
                 }
                 setIsLoading(false);
                 setOpen(false);
                 setCurrentStep(0);
             },
-            () => {
+            error => {
+                snackbar.error(`${i18n.t("The data submission status could not be updated")}: ${error}`);
                 setIsLoading(false);
                 setOpen(false);
             }

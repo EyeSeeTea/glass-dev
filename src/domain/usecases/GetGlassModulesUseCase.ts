@@ -1,4 +1,4 @@
-import { UseCase } from "../../CompositionRoot";
+import { UseCase } from "../UseCase";
 import { CountryInformation } from "../entities/CountryInformation";
 import { Future, FutureData } from "../entities/Future";
 import { GlassModule } from "../entities/GlassModule";
@@ -28,6 +28,11 @@ export class GetGlassModulesUseCase implements UseCase {
             );
     }
 
+    /**
+     * The access rule for the whole app: a country sees a module only while it has an ACTIVE
+     * enrolment in it. `nationalFocalPointId` is set by CountryInformationDefaultRepository only for
+     * an ACTIVE enrolment, so a cancelled one leaves the module hidden while keeping its history.
+     */
     private filterByExistedCountryInformation(
         modules: GlassModule[],
         countryInformations: CountryInformation[]

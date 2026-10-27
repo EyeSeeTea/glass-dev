@@ -13,44 +13,30 @@ import { CellRef, Range, SheetRef, ValueRef } from "../../domain/entities/Templa
 import moment from "moment";
 import { Future, FutureData } from "../../domain/entities/Future";
 import { Id } from "../../domain/entities/Ref";
-import { AMC_PRODUCT_REGISTER_PROGRAM_ID } from "../../domain/usecases/data-entry/amc/ImportAMCProductLevelData";
-import { EGASP_PROGRAM_ID } from "./program-rule/ProgramRulesMetadataDefaultRepository";
-import {
-    AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID,
-    AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID,
-} from "../../domain/usecases/data-entry/amc/ImportAMCSubstanceLevelData";
+import { getTemplateId } from "../../domain/utils/getTemplateId";
 import { removeCharacters } from "./utils/string";
 import i18n from "../../locales";
 
 type RowWithCells = XLSX.Row & { _cells: XLSX.Cell[] };
 
-export const getTemplateId = (programId: Id): string => {
-    switch (programId) {
-        case AMC_PRODUCT_REGISTER_PROGRAM_ID:
-            return "TRACKER_PROGRAM_GENERATED_v3";
-        case EGASP_PROGRAM_ID:
-        case AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID:
-        case AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID:
-            return "PROGRAM_GENERATED_v4";
-        default:
-            return "";
-    }
-};
+// Re-exported for existing importers; the function lives in the domain.
+export { getTemplateId };
 
 export class ExcelPopulateDefaultRepository extends ExcelRepository {
     private workbooks: Record<string, ExcelWorkbook> = {};
 
-    /* public loadTemplate(file: Blob, programId: Id): FutureData<string> {
-         const templateId = getTemplateId(programId);
-         console.log("programId:", programId);
-         console.log("Loading template for program ID:", programId, "with template ID:", templateId);
-         return Future.fromPromise(this.parseFile(file)).map(workbook => {
-             console.log("Template loaded successfully for program ID:", programId);
-             const id = templateId;
-             this.workbooks[id] = workbook;
-             return id;
-         });
-     }*/
+    // Per-workbook caches for values that never change while a template is being populated (writing
+    // cell values does not add named ranges or merge cells). Rebuilding these on every readCell /
+    // writeCell was the dominant cost when filling large sheets. Both are invalidated in
+    // invalidateWorkbookCaches() whenever a workbook is (re)loaded, so a fresh template never reuses
+    // a stale cache. definedNameByNormalized keeps first-match order (see getDefinedNameByNormalized).
+    private definedNameByNormalized: Record<string, Map<string, string>> = {};
+    private mergedCellsBySheet: Record<string, Map<string | number, MergedCell[]>> = {};
+
+    private invalidateWorkbookCaches(id: string): void {
+        delete this.definedNameByNormalized[id];
+        delete this.mergedCellsBySheet[id];
+    }
 
     public loadTemplate(file: Blob, programId: Id): FutureData<string> {
         const templateId = getTemplateId(programId);
@@ -75,6 +61,7 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
         return Future.fromPromise(p).map(workbook => {
             const id = templateId;
             this.workbooks[id] = workbook;
+            this.invalidateWorkbookCaches(id);
             return id;
         });
     }
@@ -84,16 +71,10 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
         return Future.fromPromise(this.parseFromArrayBuffer(buffer)).map(workbook => {
             const id = templateId;
             this.workbooks[id] = workbook;
+            this.invalidateWorkbookCaches(id);
             return id;
         });
     }
-
-    /* public async toBlob(id: string): Promise<Blob> {
-         const data = await this.toBuffer(id);
-         return new Blob([data], {
-             type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-         });
-     }*/
 
     public async toBlob(id: string): Promise<Blob> {
         const workbook = await this.getWorkbook(id);
@@ -110,22 +91,14 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
         return workbook.outputAsync() as unknown as Buffer;
     }
 
-    /*private async parseFile(file: Blob): Promise<ExcelWorkbook> {
-        console.log("Parsing Excel file...");
-        return XLSX.fromDataAsync(file);
-    }*/
-
     private async parseWorkbookFromBlob(file: Blob | File): Promise<ExcelWorkbook> {
-        console.log("[parseWorkbookFromBlob] Parsing Excel file...");
-
-        // Log the input meta so we can spot native/polyfill mixes
+        // Input meta is included in the error log so we can spot native/polyfill mixes
         const meta = {
             ctor: (file as any)?.constructor?.name,
             name: (file as any)?.name,
             type: (file as any)?.type,
             size: (file as any)?.size,
         };
-        console.log("[parseWorkbookFromBlob] input meta:", meta);
 
         try {
             if (!file || typeof (file as any).arrayBuffer !== "function") {
@@ -137,32 +110,7 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
             const ab = await file.arrayBuffer();
             const bytes = new Uint8Array(ab);
 
-            // Quick diagnostics
-            const head16 = bytes.subarray(0, 16);
-            const headHex = Array.from(head16)
-                .map(b => b.toString(16).padStart(2, "0"))
-                .join(" ");
-            const magic = Array.from(bytes.subarray(0, 4))
-                .map(b => b.toString(16).padStart(2, "0"))
-                .join(" ");
-            console.log("[parseWorkbookFromBlob] bytes length:", bytes.byteLength);
-            console.log("[parseWorkbookFromBlob] first 16 bytes (hex):", headHex);
-            console.log('[parseWorkbookFromBlob] expected XLSX ZIP magic "50 4b 03 04", got:', magic);
-
-            console.log("[parseWorkbookFromBlob] calling XlsxPopulate.fromDataAsync(bytes)...");
             const workbook = await XlsxPopulate.fromDataAsync(bytes);
-            console.log("[parseWorkbookFromBlob] workbook loaded OK.");
-
-            // Optional: try to log sheet names
-            try {
-                // @ts-ignore depends on typing
-                const sheetNames = workbook.sheets ? workbook.sheets().map((s: any) => s.name()) : [];
-                console.log("[parseWorkbookFromBlob] sheets:", sheetNames);
-            } catch {
-                console.warn(
-                    "[parseWorkbookFromBlob] unable to read sheet names, workbook structure may be unexpected."
-                );
-            }
 
             return workbook as unknown as ExcelWorkbook;
         } catch (err: any) {
@@ -201,9 +149,8 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
 
     public async writeCell(id: string, cellRef: CellRef, value: string | number | boolean): Promise<void> {
         const workbook = await this.getWorkbook(id);
-        const mergedCells = this.listMergedCells(workbook, cellRef.sheet);
-        const definedNames = await this.listDefinedNames(id);
-        const definedName = definedNames.find(name => removeCharacters(name) === removeCharacters(value));
+        const mergedCells = this.getMergedCells(id, cellRef.sheet);
+        const definedName = this.getDefinedNameByNormalized(id).get(removeCharacters(value));
 
         const cell = workbook.sheet(cellRef.sheet)?.cell(cellRef.ref);
         if (!cell) return;
@@ -229,8 +176,7 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
         if (!cellRef) return undefined;
         if (cellRef.type === "value") return cellRef.id;
 
-        const workbook = await this.getWorkbook(id);
-        return this.readCellValue(workbook, cellRef, options?.formula);
+        return this.readCellValue(id, cellRef, options?.formula);
     }
 
     public async getSheets(id: string): Promise<Sheet[]> {
@@ -245,12 +191,9 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
         });
     }
 
-    private async readCellValue(
-        workbook: Workbook,
-        cellRef: CellRef,
-        formula = false
-    ): Promise<ExcelValue | undefined> {
-        const mergedCells = this.listMergedCells(workbook, cellRef.sheet);
+    private async readCellValue(id: string, cellRef: CellRef, formula = false): Promise<ExcelValue | undefined> {
+        const workbook = await this.getWorkbook(id);
+        const mergedCells = this.getMergedCells(id, cellRef.sheet);
         const sheet = workbook.sheet(cellRef.sheet);
         const cell = sheet.cell(cellRef.ref);
         const { startCell: destination = cell } = mergedCells.find(range => range.hasCell(cell)) ?? {};
@@ -355,6 +298,44 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
 
                 return { range, startCell, hasCell };
             });
+    }
+
+    // Cached merged-cell list per (workbook, sheet). Merges don't change while populating, so this is
+    // built once per sheet instead of on every readCell/writeCell. Cache is cleared on template load.
+    private getMergedCells(id: string, sheet: string | number): MergedCell[] {
+        const cacheForId = (this.mergedCellsBySheet[id] ??= new Map());
+        const cached = cacheForId.get(sheet);
+        if (cached) return cached;
+
+        const workbook = this.workbooks[id];
+        const merged = workbook ? this.listMergedCells(workbook, sheet) : [];
+        cacheForId.set(sheet, merged);
+        return merged;
+    }
+
+    // Cached lookup from a normalized value to its matching defined (named-range) name, built once per
+    // workbook. Replaces re-fetching all defined names and linearly scanning them on every writeCell.
+    // First-match-wins mirrors the original `definedNames.find(...)` tie-breaking exactly.
+    private getDefinedNameByNormalized(id: string): Map<string, string> {
+        const cached = this.definedNameByNormalized[id];
+        if (cached) return cached;
+
+        const workbook = this.workbooks[id];
+        let names: string[] = [];
+        try {
+            names = workbook ? workbook.definedName() : [];
+        } catch {
+            names = [];
+        }
+
+        const map = new Map<string, string>();
+        for (const name of names) {
+            const key = removeCharacters(name);
+            if (!map.has(key)) map.set(key, name);
+        }
+
+        this.definedNameByNormalized[id] = map;
+        return map;
     }
 
     private async getWorkbook(id: string) {

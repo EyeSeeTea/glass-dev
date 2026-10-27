@@ -11,7 +11,7 @@ import { ExcelRepository } from "../../../repositories/ExcelRepository";
 import { GlassATCRepository } from "../../../repositories/GlassATCRepository";
 import { InstanceRepository } from "../../../repositories/InstanceRepository";
 import { AMCProductDataRepository } from "../../../repositories/data-entry/AMCProductDataRepository";
-import { AMC_RAW_SUBSTANCE_CONSUMPTION_CALCULATED_STAGE_ID } from "../../../../data/repositories/data-entry/AMCProductDataDefaultRepository";
+import { AMC_RAW_SUBSTANCE_CONSUMPTION_CALCULATED_STAGE_ID } from "../../../entities/data-entry/amc/amcProgramIds";
 import { MetadataRepository } from "../../../repositories/MetadataRepository";
 import { ImportSummary, ImportSummaryWithEventIdList } from "../../../entities/data-entry/ImportSummary";
 import { getConsumptionDataProductLevel } from "./utils/getConsumptionDataProductLevel";
@@ -19,17 +19,16 @@ import { logger } from "../../../../utils/logger";
 import { GlassModuleRepository } from "../../../repositories/GlassModuleRepository";
 import { AMCSubstanceDataRepository } from "../../../repositories/data-entry/AMCSubstanceDataRepository";
 import { RawSubstanceConsumptionCalculated } from "../../../entities/data-entry/amc/RawSubstanceConsumptionCalculated";
-import { TrackerPostResponse } from "@eyeseetea/d2-api/api/tracker";
+import { TrackerImportResult } from "../../../entities/data-entry/TrackerImportResult";
 import { mapRawSubstanceCalculatedToSubstanceCalculated } from "./utils/mapRawSubstanceCalculatedToSubstanceCalculated";
 import { GlassUploadsRepository } from "../../../repositories/GlassUploadsRepository";
 import { GlassDocumentsRepository } from "../../../repositories/GlassDocumentsRepository";
 import { getStringFromFileBlob } from "../utils/fileToString";
 import { Maybe } from "../../../../utils/ts-utils";
+import { AMR_GLASS_AMC_TEA_ATC, AMR_GLASS_AMC_TEA_COMBINATION } from "../../../entities/data-entry/amc/amcProgramIds";
 
 const IMPORT_SUMMARY_EVENT_TYPE = "event";
 const IMPORT_STRATEGY_CREATE_AND_UPDATE = "CREATE_AND_UPDATE";
-const AMR_GLASS_AMC_TEA_ATC = "aK1JpD14imM";
-const AMR_GLASS_AMC_TEA_COMBINATION = "mG49egdYK3G";
 
 export class CalculateConsumptionDataProductLevelUseCase {
     constructor(
@@ -52,9 +51,9 @@ export class CalculateConsumptionDataProductLevelUseCase {
             }
 
             logger.info(
-                `[${new Date().toISOString()}] Calculating raw substance consumption data in org unit ${orgUnitId} and period ${period} for the following products (total: ${
+                `[${new Date().toISOString()}] Calculating raw substance consumption data in org unit ${orgUnitId} and period ${period} for ${
                     ids.length
-                }): ${ids.join(", ")}`
+                } products`
             );
             return this.glassModuleRepository.getByName(moduleName).flatMap(module => {
                 if (!module.chunkSizes?.productIds) {
@@ -237,7 +236,7 @@ export class CalculateConsumptionDataProductLevelUseCase {
         rawSubstanceConsumptionCalculatedData: RawSubstanceConsumptionCalculated[],
         orgUnitId: string,
         period: string,
-        importProductResponse: TrackerPostResponse,
+        importProductResponse: TrackerImportResult,
         uploadId: Id,
         moduleName: string,
         importCalculationChunkSize: Maybe<number>

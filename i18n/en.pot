@@ -5,13 +5,21 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-07-10T12:58:39.698Z\n"
-"PO-Revision-Date: 2026-07-10T12:58:39.698Z\n"
+"POT-Creation-Date: 2026-10-27T12:21:44.785Z\n"
+"PO-Revision-Date: 2026-10-27T12:21:44.785Z\n"
 
-msgid "Template {{id}} not loaded"
+msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
 
-msgid "Error saving registration status"
+msgid "TEI Instances tab — duplicate \"TEIid\" value \"{{id}}\""
+msgstr ""
+
+msgid "Raw Product Consumption tab — rows with a blank \"TEIId\""
+msgstr ""
+
+msgid ""
+"Raw Product Consumption tab — \"TEIId\" \"{{id}}\" does not exist in the "
+"TEI Instances tab"
 msgstr ""
 
 msgid "Event id"
@@ -100,6 +108,12 @@ msgstr ""
 msgid "Invalid choice was chosen"
 msgstr ""
 
+msgid "Template {{id}} not loaded"
+msgstr ""
+
+msgid "Error saving registration status"
+msgstr ""
+
 msgid "An unknown validation error occurred"
 msgstr ""
 
@@ -133,6 +147,9 @@ msgstr ""
 msgid "The AST results provided are not valid (they are all empty)"
 msgstr ""
 
+msgid "{{column}} must be a whole number 0 or higher, such as 0, 25 or 1,234"
+msgstr ""
+
 msgid "Import Ignored"
 msgstr ""
 
@@ -154,10 +171,7 @@ msgstr ""
 msgid "Terms of Use"
 msgstr ""
 
-msgid "Add"
-msgstr ""
-
-msgid "List"
+msgid "The data could not be loaded"
 msgstr ""
 
 msgid "WHO Region"
@@ -190,7 +204,71 @@ msgid ""
 "publication"
 msgstr ""
 
+msgid "The status was updated but the user groups could not be notified"
+msgstr ""
+
+msgid "The data submission status could not be updated"
+msgstr ""
+
 msgid "Request Dataset update"
+msgstr ""
+
+msgid "Back"
+msgstr ""
+
+msgid "Error loading AMC Questionnaire"
+msgstr ""
+
+msgid "This may be due to a network issue or a data inconsistency. "
+msgstr ""
+
+msgid ""
+"Please check the error details below, correct any issues with the event, "
+"and try again. If the problem persists, contact support for assistance."
+msgstr ""
+
+msgid "Edit"
+msgstr ""
+
+msgid "Add"
+msgstr ""
+
+msgid "Data structure"
+msgstr ""
+
+msgid "Data characteristics"
+msgstr ""
+
+msgid "Antimicrobial Classes - health-care strata"
+msgstr ""
+
+msgid ""
+"Antimicrobial class(es) – healthcare strata sharing the same data "
+"characteristics (to be defined below)"
+msgstr ""
+
+msgid "Use all available antimicrobial classes / combinations"
+msgstr ""
+
+msgid "Substances Coverage"
+msgstr ""
+
+msgid "Type and source(s) of data"
+msgstr ""
+
+msgid "Population coverage"
+msgstr ""
+
+msgid "Error loading value from World Prospect Population"
+msgstr ""
+
+msgid "Antimicrobial volume coverage"
+msgstr ""
+
+msgid "Antimicrobial class strata data defined"
+msgstr ""
+
+msgid "Antimicrobial class strata data with characteristics defined"
 msgstr ""
 
 msgid "Correct Uploads"
@@ -212,6 +290,60 @@ msgid "Validated Uploads, Review to complete"
 msgstr ""
 
 msgid "Uploads with errors, or discarded"
+msgstr ""
+
+msgid "Go to questionnaires"
+msgstr ""
+
+msgid "Upload/Delete datasets"
+msgstr ""
+
+msgid "Go to submission"
+msgstr ""
+
+msgid "Full Status History"
+msgstr ""
+
+msgid "Done"
+msgstr ""
+
+msgid "From"
+msgstr ""
+
+msgid "To"
+msgstr ""
+
+msgid "Changed at"
+msgstr ""
+
+msgid "Changed by"
+msgstr ""
+
+msgid "Not recorded"
+msgstr ""
+
+msgid "Error fetching questionnaires."
+msgstr ""
+
+msgid "Error fetching uploads."
+msgstr ""
+
+msgid "Current Status"
+msgstr ""
+
+msgid "Content"
+msgstr ""
+
+msgid "Mandatory"
+msgstr ""
+
+msgid "State"
+msgstr ""
+
+msgid "Data Submission status has errors..."
+msgstr ""
+
+msgid "The AMR data submission status could not be updated"
 msgstr ""
 
 msgid "There are no questionnaries for this module"
@@ -255,7 +387,7 @@ msgid ""
 "everything is fine send it to WHO for revision."
 msgstr ""
 
-msgid "WAITING WHO APROVAL"
+msgid "WAITING WHO APPROVAL"
 msgstr ""
 
 msgid ""
@@ -335,28 +467,10 @@ msgstr ""
 msgid "Send Submission"
 msgstr ""
 
-msgid "Overview"
-msgstr ""
-
-msgid "Questionnaires"
-msgstr ""
-
-msgid "Datasets"
-msgstr ""
-
-msgid "Validation Report"
-msgstr ""
-
-msgid "Advanced"
-msgstr ""
-
-msgid "Submission"
-msgstr ""
-
-msgid "No Data uploaded..."
-msgstr ""
-
 msgid "Uploaded"
+msgstr ""
+
+msgid "Uploaded by"
 msgstr ""
 
 msgid "Period"
@@ -412,7 +526,13 @@ msgstr ""
 msgid "Complete"
 msgstr ""
 
+msgid "Error downloading file"
+msgstr ""
+
 msgid "Error occurred when removing async uploads"
+msgstr ""
+
+msgid "Error occurred when recording the deletion request, nothing was deleted"
 msgstr ""
 
 msgid "Error occurred when setting data submission status to COMPLETED"
@@ -427,6 +547,9 @@ msgstr ""
 msgid "This might take several minutes, do not refresh the page or press back."
 msgstr ""
 
+msgid "Reason for deleting (required)"
+msgstr ""
+
 msgid "MARKED TO BE UPLOADED"
 msgstr ""
 
@@ -439,107 +562,34 @@ msgstr ""
 msgid "There was an error deleting this file. Admin needs to check."
 msgstr ""
 
+msgid "Deletion requested by {{user}} on {{date}}"
+msgstr ""
+
+msgid "Overview"
+msgstr ""
+
+msgid "Questionnaires"
+msgstr ""
+
+msgid "Datasets"
+msgstr ""
+
+msgid "Validation Report"
+msgstr ""
+
+msgid "Advanced"
+msgstr ""
+
+msgid "Submission"
+msgstr ""
+
+msgid "No Data uploaded..."
+msgstr ""
+
 msgid "Error downloading data"
 msgstr ""
 
-msgid "Back"
-msgstr ""
-
-msgid "Error loading AMC Questionnaire"
-msgstr ""
-
-msgid "This may be due to a network issue or a data inconsistency. "
-msgstr ""
-
-msgid ""
-"Please check the error details below, correct any issues with the event, "
-"and try again. If the problem persists, contact support for assistance."
-msgstr ""
-
-msgid "Edit"
-msgstr ""
-
-msgid "Data structure"
-msgstr ""
-
-msgid "Data characteristics"
-msgstr ""
-
-msgid "Antimicrobial Classes - health-care strata"
-msgstr ""
-
-msgid ""
-"Antimicrobial class(es) – healthcare strata sharing the same data "
-"characteristics (to be defined below)"
-msgstr ""
-
-msgid "Use all available antimicrobial classes / combinations"
-msgstr ""
-
-msgid "Substances Coverage"
-msgstr ""
-
-msgid "Type and source(s) of data"
-msgstr ""
-
-msgid "Population coverage"
-msgstr ""
-
-msgid "Error loading value from World Prospect Population"
-msgstr ""
-
-msgid "Antimicrobial volume coverage"
-msgstr ""
-
-msgid "Antimicrobial class strata data defined"
-msgstr ""
-
-msgid "Antimicrobial class strata data with characteristics defined"
-msgstr ""
-
-msgid "Go to questionnaires"
-msgstr ""
-
-msgid "Upload/Delete datasets"
-msgstr ""
-
-msgid "Go to submission"
-msgstr ""
-
-msgid "Full Status History"
-msgstr ""
-
-msgid "Done"
-msgstr ""
-
-msgid "From"
-msgstr ""
-
-msgid "To"
-msgstr ""
-
-msgid "Changed at"
-msgstr ""
-
-msgid "Error fetching questionnaires."
-msgstr ""
-
-msgid "Error fetching uploads."
-msgstr ""
-
-msgid "Current Status"
-msgstr ""
-
-msgid "Content"
-msgstr ""
-
-msgid "Mandatory"
-msgstr ""
-
-msgid "State"
-msgstr ""
-
-msgid "Data Submission status has errors..."
+msgid "The deleted files could not be loaded."
 msgstr ""
 
 msgid "File Type"
@@ -557,6 +607,24 @@ msgstr ""
 msgid "Download"
 msgstr ""
 
+msgid "Deleted files"
+msgstr ""
+
+msgid "Uploaded at"
+msgstr ""
+
+msgid "Deletion requested by"
+msgstr ""
+
+msgid "Deletion requested at"
+msgstr ""
+
+msgid "Deletion reason"
+msgstr ""
+
+msgid "No deleted files found"
+msgstr ""
+
 msgid "Filters"
 msgstr ""
 
@@ -567,6 +635,9 @@ msgid "Select Status"
 msgstr ""
 
 msgid " "
+msgstr ""
+
+msgid "The missing years could not be added to the history"
 msgstr ""
 
 msgid "status"
@@ -686,10 +757,36 @@ msgstr ""
 msgid "Thank you! your data for now is uploaded in our system"
 msgstr ""
 
+msgid "The list of errors found in the file could not be saved"
+msgstr ""
+
 msgid "Failed to set upload status"
 msgstr ""
 
+msgid "The data could not be deleted"
+msgstr ""
+
 msgid "Failed to calculate consumption data"
+msgstr ""
+
+msgid ""
+"The upload could not be started. Please reload the page and upload the "
+"files again."
+msgstr ""
+
+msgid ""
+"The import stopped and some data may have been saved. Delete this upload in "
+"the list of uploads, then upload the files again."
+msgstr ""
+
+msgid ""
+"The import could not start, so nothing was saved. Please upload the files "
+"again."
+msgstr ""
+
+msgid ""
+"The dataset of this upload could not be confirmed, so nothing was imported. "
+"Delete this upload in the list of uploads, then upload the files again."
 msgstr ""
 
 msgid "Importing data and applying validation rules"
@@ -720,6 +817,34 @@ msgid "Continue"
 msgstr ""
 
 msgid "Non-blocking warnings"
+msgstr ""
+
+msgid ""
+"The {{fileType}} file has errors that must be corrected before you can "
+"continue."
+msgstr ""
+
+msgid "Show the {{fileType}} file errors"
+msgstr ""
+
+msgid ""
+"This upload has errors, so it cannot be completed. Delete it in the Data "
+"File History, correct the file and upload it again."
+msgstr ""
+
+msgid "Errors found after the import"
+msgstr ""
+
+msgid ""
+"The data of this file was saved in DHIS2, but DHIS2 then reported the "
+"errors below. This upload cannot be completed. To remove the saved data, "
+"delete this upload in the Data File History, correct the file and upload it "
+"again."
+msgstr ""
+
+msgid ""
+"DHIS2 reported the errors below. This upload cannot be completed: correct "
+"the file and upload it again."
 msgstr ""
 
 msgid "Summary"
@@ -767,10 +892,23 @@ msgstr ""
 msgid "Incorrect File Format. Please retry with a valid file"
 msgstr ""
 
+msgid ""
+"This file was already uploaded for {{period}} on {{date}} "
+"(\"{{fileName}}\", {{rows}} rows) and its data is already in GLASS or "
+"waiting to be imported. Uploading it again would count the same data twice. "
+"To replace it, delete the earlier upload first."
+msgstr ""
+
+msgid "Could not check whether this file was already uploaded. Please try again."
+msgstr ""
+
 msgid "Error in file upload"
 msgstr ""
 
 msgid "Select file"
+msgstr ""
+
+msgid "The Batch ID could not be saved"
 msgstr ""
 
 msgid "Error fetching previous uploads."
@@ -851,7 +989,13 @@ msgstr ""
 msgid "Enable message SMS notifications"
 msgstr ""
 
+msgid "Error fetching AMC questionnaire options"
+msgstr ""
+
 msgid "Error fetching user Modules"
+msgstr ""
+
+msgid "The user groups of this module could not be loaded"
 msgstr ""
 
 msgid "Country Information"

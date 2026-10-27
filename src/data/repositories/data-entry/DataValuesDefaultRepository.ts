@@ -6,6 +6,7 @@ import { Instance } from "../../entities/Instance";
 import { DataValue } from "../../../domain/entities/data-entry/DataValue";
 import { DataValuesSaveSummary, ImportStrategy } from "../../../domain/entities/data-entry/DataValuesSaveSummary";
 import { DataValuesRepository } from "../../../domain/repositories/data-entry/DataValuesRepository";
+import { waitForJob } from "../utils/waitForJob";
 
 export class DataValuesDefaultRepository implements DataValuesRepository {
     private api: D2Api;
@@ -23,12 +24,11 @@ export class DataValuesDefaultRepository implements DataValuesRepository {
                 {
                     importStrategy: action,
                     dryRun: dryRun,
-                    preheatCache: !dryRun,
                 },
                 { dataValues }
             )
         ).flatMap(response => {
-            return apiToFuture(this.api.system.waitFor(response.response.jobType, response.response.id)).map(result => {
+            return waitForJob(this.api, response.response.jobType, response.response.id).map(result => {
                 if (result) {
                     const importStatus: DataValuesSaveSummary = {
                         status: result.status,
@@ -61,5 +61,11 @@ export class DataValuesDefaultRepository implements DataValuesRepository {
                 }
             });
         });
+    }
+
+    getStored(dataSetId: string, orgUnitId: string, period: string): FutureData<DataValue[]> {
+        return apiToFuture(
+            this.api.dataValues.getSet({ dataSet: [dataSetId], orgUnit: [orgUnitId], period: [period] })
+        ).map(response => response.dataValues);
     }
 }

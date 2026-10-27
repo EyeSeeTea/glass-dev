@@ -1,12 +1,12 @@
-import { UseCase } from "../../CompositionRoot";
+import { UseCase } from "../UseCase";
 import { FutureData } from "../entities/Future";
-import { DataSubmissionStatusTypes } from "../entities/GlassDataSubmission";
+import { DataSubmissionStatusTypes, StatusChangedBy } from "../entities/GlassDataSubmission";
 import { GlassDataSubmissionsRepository } from "../repositories/GlassDataSubmissionRepository";
 
 export class SetDataSubmissionStatusUseCase implements UseCase {
     constructor(private glassDataSubmissionRepository: GlassDataSubmissionsRepository) {}
 
-    public execute(id: string, status: DataSubmissionStatusTypes): FutureData<void> {
-        return this.glassDataSubmissionRepository.setStatus(id, status);
+    public execute(id: string, status: DataSubmissionStatusTypes, changedBy: StatusChangedBy): FutureData<void> {
+        return this.glassDataSubmissionRepository.setStatus(id, status, changedBy);
     }
 }

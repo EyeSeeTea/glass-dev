@@ -1,3 +1,5 @@
+import i18n from "@eyeseetea/d2-ui-components/locales";
+import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import React, { useCallback } from "react";
 import { Button, TableBody, TableCell, TableRow } from "@material-ui/core";
 import styled from "styled-components";
@@ -20,6 +22,7 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
     const [importSummaryErrorsToShow, setImportSummaryErrorsToShow] = React.useState<ImportSummaryErrors | null>(null);
 
     const { compositionRoot } = useAppContext();
+    const snackbar = useSnackbar();
     const { currentModuleAccess } = useCurrentModuleContext();
 
     const download = (fileId: string, fileName: string) => {
@@ -33,7 +36,7 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
                 document.body.appendChild(downloadSimulateAnchor);
                 downloadSimulateAnchor.click();
             },
-            () => {}
+            error => snackbar.error(`${i18n.t("Error downloading file")}: ${error}`)
         );
     };
 
@@ -62,6 +65,7 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
                             )}
                             <TableCell>{row.status}</TableCell>
                             <TableCell>{dayjs(row.uploadDate).format("YYYY-MM-DD HH:mm:ss")}</TableCell>
+                            <TableCell>{row.uploadedBy ?? i18n.t("Not recorded")}</TableCell>
                             <TableCell>{row.fileName}</TableCell>
                             <TableCell>
                                 <Button
@@ -73,7 +77,7 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
                                     <CloudDownloadIcon color="error" />
                                 </Button>
                             </TableCell>
-                            <TableCell>{row?.records || row?.rows}</TableCell>
+                            <TableCell>{row?.rows}</TableCell>
                             <StyledCTACell className="cta">{row.importSummary && <ChevronRightIcon />}</StyledCTACell>
                         </TableRow>
                     ))}

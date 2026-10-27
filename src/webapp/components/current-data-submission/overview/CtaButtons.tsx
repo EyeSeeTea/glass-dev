@@ -80,7 +80,6 @@ export const CtaButtons: React.FC<CtaButtonsProps> = ({ ctas, position, setCurre
     ]);
 
     const getCTAButton = (cta: CTAs, setCurrentStep: React.Dispatch<React.SetStateAction<number>>) => {
-        // TODO : Button click event handlers to be added as corresponding feature developed.
         switch (cta.label) {
             case "Go to questionnaires":
                 if (moduleProperties.get(currentModuleAccess.moduleName)?.isQuestionnaireReq)
@@ -209,6 +208,7 @@ export const CtaButtons: React.FC<CtaButtonsProps> = ({ ctas, position, setCurre
                                     <TableCell>{i18n.t("From")}</TableCell>
                                     <TableCell>{i18n.t("To")}</TableCell>
                                     <TableCell>{i18n.t("Changed at")}</TableCell>
+                                    <TableCell>{i18n.t("Changed by")}</TableCell>
                                 </TableRow>
                             </TableHead>
                             <TableBody>
@@ -219,6 +219,7 @@ export const CtaButtons: React.FC<CtaButtonsProps> = ({ ctas, position, setCurre
                                         </TableCell>
                                         <TableCell>{row.to}</TableCell>
                                         <TableCell>{dayjs(row.changedAt).format("DD-MM-YYYY h:mma")}</TableCell>
+                                        <TableCell>{row.changedBy?.username ?? i18n.t("Not recorded")}</TableCell>
                                     </TableRow>
                                 ))}
                             </TableBody>

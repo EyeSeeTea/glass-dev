@@ -5,6 +5,7 @@ import { GlassUploadsState } from "../../hooks/useGlassUploads";
 import { ContentLoader } from "../content-loader/ContentLoader";
 import { UploadsDataItem } from "../../entities/uploads";
 import i18n from "@eyeseetea/d2-ui-components/locales";
+import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import { Button, CircularProgress, Typography } from "@material-ui/core";
 import { NavLink } from "react-router-dom";
 import { useStatusDataSubmission } from "../../hooks/useStatusDataSubmission";
@@ -45,7 +46,9 @@ interface ListOfDatasetsProps {
 }
 
 export const ListOfDatasets: React.FC<ListOfDatasetsProps> = ({ setRefetchStatus }) => {
-    const { compositionRoot } = useAppContext();
+    const { compositionRoot, currentUser } = useAppContext();
+    const snackbar = useSnackbar();
+    const changedBy = useMemo(() => ({ id: currentUser.id, username: currentUser.username }), [currentUser]);
     const { currentPeriod } = useCurrentPeriodContext();
     const {
         currentModuleAccess: { moduleId, moduleName },
@@ -108,15 +111,16 @@ export const ListOfDatasets: React.FC<ListOfDatasetsProps> = ({ setRefetchStatus
             (moduleProperties.get(moduleName)?.completeStatusChange === "DATASET" ||
                 moduleProperties.get(moduleName)?.completeStatusChange === "QUESTIONNAIRE_AND_DATASET")
         ) {
-            compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "NOT_COMPLETED").run(
+            compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "NOT_COMPLETED", changedBy).run(
                 () => {
                     //Triggerring relaod of status in parent
                     setRefetchStatus("NOT_COMPLETED");
                 },
-                () => {}
+                error => snackbar.error(`${i18n.t("The data submission status could not be updated")}: ${error}`)
             );
         }
     }, [
+        changedBy,
         completeUploads,
         captureAccessGroup,
         compositionRoot.notifications,
@@ -130,6 +134,7 @@ export const ListOfDatasets: React.FC<ListOfDatasetsProps> = ({ setRefetchStatus
         currentDataSubmissionStatus,
         setRefetchStatus,
         questionnaires,
+        snackbar,
     ]);
 
     return (

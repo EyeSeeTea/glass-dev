@@ -140,6 +140,13 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
     };
 
     const uploadFileSubmissions = useCallback(() => {
+        // The next step writes the uploads too (the real import marks them IMPORTED first), so it only opens once
+        // this step's own writes have finished: two writes of an upload event at once lose one of them.
+        const goToChecks = () => {
+            setImportLoading(false);
+            changeStep(2);
+        };
+
         if (primaryFile) {
             setImportLoading(true);
             Future.joinObj({
@@ -204,28 +211,36 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                   },
                               };
 
-                        compositionRoot.glassUploads.saveImportSummaryErrorsOfFiles(params).run(
-                            () => {},
-                            () => {}
-                        );
+                        // Saving the summary and setting the status both rewrite the whole upload event, so they
+                        // must not overlap: the later write would bring back the earlier one's old status.
+                        const setStatusAfterSave = () => {
+                            if (
+                                !currentModuleProperties?.isDryRunReq &&
+                                importPrimaryFileSummary.blockingErrors.length === 0
+                            )
+                                compositionRoot.glassUploads
+                                    .setStatus({
+                                        id: primaryUploadId,
+                                        status: moduleName === "AMC" ? "IMPORTED" : "VALIDATED",
+                                    })
+                                    .run(goToChecks, error => {
+                                        snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
+                                        goToChecks();
+                                    });
+                            else goToChecks();
+                        };
 
-                        if (
-                            !currentModuleProperties?.isDryRunReq &&
-                            importPrimaryFileSummary.blockingErrors.length === 0
-                        )
-                            compositionRoot.glassUploads
-                                .setStatus({
-                                    id: primaryUploadId,
-                                    status: moduleName === "AMC" ? "IMPORTED" : "VALIDATED",
-                                })
-                                .run(
-                                    () => {},
-                                    () => {}
+                        compositionRoot.glassUploads
+                            .saveImportSummaryErrorsOfFiles(params)
+                            .run(setStatusAfterSave, error => {
+                                snackbar.error(
+                                    `${i18n.t("The list of errors found in the file could not be saved")}: ${error}`
                                 );
+                                setStatusAfterSave();
+                            });
+                    } else {
+                        goToChecks();
                     }
-
-                    setImportLoading(false);
-                    changeStep(2);
                 },
                 error => {
                     setPrimaryFileImportSummary({
@@ -265,18 +280,17 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                 importSubstanceFileSummary.blockingErrors.length === 0 &&
                                 secondaryUploadId
                             )
-                                compositionRoot.glassUploads
+                                return compositionRoot.glassUploads
                                     .setStatus({
                                         id: secondaryUploadId,
                                         status: moduleName === "AMC" ? "IMPORTED" : "VALIDATED",
                                     })
-                                    .run(
-                                        () => {},
-                                        () => {}
-                                    );
+                                    .run(goToChecks, error => {
+                                        snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
+                                        goToChecks();
+                                    });
                         }
-                        setImportLoading(false);
-                        changeStep(2);
+                        goToChecks();
                     },
                     error => {
                         setPrimaryFileImportSummary({
@@ -306,6 +320,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
         changeStep,
         setSecondaryFileImportSummary,
         currentModuleProperties?.isDryRunReq,
+        snackbar,
     ]);
 
     const returnToDatasetsTab = useCallback(() => {
@@ -332,6 +347,19 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
         [compositionRoot.glassUploads, returnToDatasetsTab, snackbar]
     );
 
+    const showLinkFilesError = useCallback(
+        (error: string) => {
+            snackbar.error(
+                `Error updating ${moduleProperties.get(moduleName)?.secondaryUploadLabel} file with ${
+                    moduleProperties.get(moduleName)?.primaryUploadLabel
+                } file, error : ${error} `
+            );
+            console.error(error);
+            setImportLoading(false);
+        },
+        [moduleName, snackbar]
+    );
+
     const handleAsyncUploads = useCallback(() => {
         const primaryUploadId = localStorage.getItem("primaryUploadId") ?? undefined;
         const secondaryUploadId =
@@ -343,25 +371,16 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
             //AMR: update the secondary file with primary file upload id.
             if (secondaryUploadId && primaryUploadId) {
                 setImportLoading(true);
-                compositionRoot.glassDocuments.updateSecondaryFileWithPrimaryId(secondaryUploadId, primaryUploadId).run(
-                    () => {
+                compositionRoot.glassDocuments
+                    .updateSecondaryFileWithPrimaryId(secondaryUploadId, primaryUploadId)
+                    .run(() => {
                         setToAsyncUploads(primaryUploadId, secondaryUploadId);
-                    },
-                    error => {
-                        snackbar.error(
-                            `Error updating ${moduleProperties.get(moduleName)?.secondaryUploadLabel} file with ${
-                                moduleProperties.get(moduleName)?.primaryUploadLabel
-                            } file, error : ${error} `
-                        );
-                        console.error(error);
-                        setImportLoading(false);
-                    }
-                );
+                    }, showLinkFilesError);
             }
         } else {
             setToAsyncUploads(primaryUploadId, secondaryUploadId);
         }
-    }, [compositionRoot.glassDocuments, hasSecondaryFile, moduleName, setToAsyncUploads, snackbar]);
+    }, [compositionRoot.glassDocuments, hasSecondaryFile, moduleName, setToAsyncUploads, showLinkFilesError]);
 
     const isAsyncUploadsEnabled = useMemo(() => {
         return !!(
@@ -390,14 +409,9 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                 if (secondaryUploadId && primaryUploadId)
                     compositionRoot.glassDocuments
                         .updateSecondaryFileWithPrimaryId(secondaryUploadId, primaryUploadId)
-                        .run(
-                            () => {
-                                uploadFileSubmissions();
-                            },
-                            () => {
-                                console.debug("Error updating datastore");
-                            }
-                        );
+                        .run(() => {
+                            uploadFileSubmissions();
+                        }, showLinkFilesError);
             }
         }
     };
@@ -588,7 +602,8 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                     variant="contained"
                     color={isValidated ? "primary" : "default"}
                     disabled={
-                        isValidated
+                        // While a file's upload record is being saved, its upload id is not known yet.
+                        isValidated && !isLoadingPrimary && !isLoadingSecondary
                             ? isAsyncUploadsEnabled &&
                               !localStorage.getItem("primaryUploadId") &&
                               !localStorage.getItem("secondaryUploadId")

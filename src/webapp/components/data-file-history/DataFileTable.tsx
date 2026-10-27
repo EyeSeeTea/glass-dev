@@ -21,9 +21,9 @@ export interface DataFileHistoryItemProps {
     specimens: string[];
     status: string;
     uploadDate: string;
+    uploadedBy?: string;
     dataSubmission: string;
     module: string;
-    records?: number; // TODO: Delete when no items in DataStore with records (because becomes rows)
     rows?: number;
     importSummary?: ImportSummaryErrors;
 }
@@ -118,6 +118,9 @@ export const DataFileTable: React.FC<DataFileTableProps> = ({ title, items, clas
                                         <ArrowDownward fontSize="small" />
                                     )}
                                 </span>
+                            </TableCell>
+                            <TableCell>
+                                <Typography variant="caption">{i18n.t("Uploaded by")}</Typography>
                             </TableCell>
                             <TableCell
                                 onClick={() => {

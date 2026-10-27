@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Backdrop, Button, CircularProgress, Typography } from "@material-ui/core";
 import styled from "styled-components";
 import { glassColors } from "../../pages/app/themes/dhis2.theme";
@@ -19,6 +19,9 @@ import { Validations } from "../current-data-submission/Validations";
 import { useQuestionnaires } from "../current-data-submission/Questionnaires";
 import { QuestionnaireBase } from "../../../domain/entities/Questionnaire";
 import { StyledLoaderContainer } from "./ConsistencyChecks";
+import { BlockingErrors } from "./BlockingErrors";
+import { OtherFileErrorsNotice } from "./OtherFileErrorsNotice";
+import { canCompleteUpload } from "../../../domain/entities/GlassUploads";
 
 interface ReviewDataSummaryProps {
     changeStep: (step: number) => void;
@@ -37,7 +40,8 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
     secondaryFileImportSummary,
     isRunningCalculation,
 }) => {
-    const { compositionRoot } = useAppContext();
+    const { compositionRoot, currentUser } = useAppContext();
+    const changedBy = useMemo(() => ({ id: currentUser.id, username: currentUser.username }), [currentUser]);
     const snackbar = useSnackbar();
     const { currentModuleAccess } = useCurrentModuleContext();
     const { currentOrgUnitAccess } = useCurrentOrgUnitContext();
@@ -97,6 +101,32 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
         };
     }, [setRefetch]);
 
+    const importSummary = fileType === "primary" ? primaryFileImportSummary : secondaryFileImportSummary;
+    const hasBlockingErrors = [primaryFileImportSummary, secondaryFileImportSummary].some(
+        summary => (summary?.blockingErrors.length ?? 0) > 0
+    );
+    // The errors box shows the open tab; the other file's errors are announced by OtherFileErrorsNotice.
+    const openTabHasBlockingErrors = (importSummary?.blockingErrors.length ?? 0) > 0;
+    const dataWasSaved = (importSummary?.importCount.imported ?? 0) + (importSummary?.importCount.updated ?? 0) > 0;
+    const moduleProps = moduleProperties.get(currentModuleAccess.moduleName);
+    const hasFileTabs = !!moduleProps?.isSecondaryFileApplicable && !moduleProps?.isSingleFileTypePerSubmission;
+
+    const showNotificationError = useCallback(
+        (error: string) =>
+            snackbar.error(`${i18n.t("The status was updated but the user groups could not be notified")}: ${error}`),
+        [snackbar]
+    );
+
+    // The upload is already COMPLETED here: move on rather than offer a retry, which would refuse the upload.
+    const showDataSubmissionStatusError = useCallback(
+        (error: string) => {
+            snackbar.error(`${i18n.t("The data submission status could not be updated")}: ${error}`);
+            changeStep(4);
+            setIsLoading(false);
+        },
+        [changeStep, snackbar]
+    );
+
     const goToFinalStep = useCallback(() => {
         const primaryUploadId = primaryFile ? localStorage.getItem("primaryUploadId") : null;
         const secondaryUploadId = secondaryFile ? localStorage.getItem("secondaryUploadId") : null;
@@ -104,10 +134,7 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
         if (primaryUploadId) {
             return compositionRoot.glassUploads.getById(primaryUploadId).run(
                 primaryUpload => {
-                    if (
-                        (currentModuleAccess.moduleName === "AMC" && primaryUpload.status === "VALIDATED") ||
-                        currentModuleAccess.moduleName !== "AMC"
-                    ) {
+                    if (canCompleteUpload(primaryUpload.status)) {
                         return compositionRoot.glassUploads
                             .setStatus({ id: primaryUpload.id, status: "COMPLETED" })
                             .run(
@@ -123,39 +150,26 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                                                 currentQuestionnaires?.every(q => q.isMandatory && q.isCompleted))
                                         ) {
                                             compositionRoot.glassDataSubmission
-                                                .setStatus(dataSubmissionId, "COMPLETE")
-                                                .run(
-                                                    () => {
-                                                        changeStep(4);
-                                                        setIsLoading(false);
-                                                        if (captureAccessGroup.kind === "loaded") {
-                                                            const userGroupsIds = captureAccessGroup.data.map(cag => {
-                                                                return cag.id;
-                                                            });
-                                                            const notificationText = `The data submission for ${currentModuleAccess.moduleName} module for year ${currentPeriod} and country ${currentOrgUnitAccess.orgUnitName} has changed to DATA TO BE APPROVED BY COUNTRY`;
+                                                .setStatus(dataSubmissionId, "COMPLETE", changedBy)
+                                                .run(() => {
+                                                    changeStep(4);
+                                                    setIsLoading(false);
+                                                    if (captureAccessGroup.kind === "loaded") {
+                                                        const userGroupsIds = captureAccessGroup.data.map(cag => {
+                                                            return cag.id;
+                                                        });
+                                                        const notificationText = `The data submission for ${currentModuleAccess.moduleName} module for year ${currentPeriod} and country ${currentOrgUnitAccess.orgUnitName} has changed to DATA TO BE APPROVED BY COUNTRY`;
 
-                                                            compositionRoot.notifications
-                                                                .send(
-                                                                    notificationText,
-                                                                    notificationText,
-                                                                    userGroupsIds,
-                                                                    currentOrgUnitAccess.orgUnitPath
-                                                                )
-                                                                .run(
-                                                                    () => {},
-                                                                    () => {}
-                                                                );
-                                                        }
-                                                    },
-                                                    error => {
-                                                        snackbar.error(
-                                                            i18n.t(
-                                                                "Error occurred when setting data submission status, error: " +
-                                                                    error
+                                                        compositionRoot.notifications
+                                                            .send(
+                                                                notificationText,
+                                                                notificationText,
+                                                                userGroupsIds,
+                                                                currentOrgUnitAccess.orgUnitPath
                                                             )
-                                                        );
+                                                            .run(() => {}, showNotificationError);
                                                     }
-                                                );
+                                                }, showDataSubmissionStatusError);
                                         } else {
                                             changeStep(4);
                                             setIsLoading(false);
@@ -181,21 +195,23 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                                 }
                             );
                     } else {
-                        changeStep(4);
+                        snackbar.error(
+                            i18n.t(
+                                "This upload has errors, so it cannot be completed. Delete it in the Data File History, correct the file and upload it again."
+                            )
+                        );
                         setIsLoading(false);
                     }
                 },
                 error => {
                     snackbar.error(error);
+                    setIsLoading(false);
                 }
             );
         } else if (secondaryUploadId) {
             return compositionRoot.glassUploads.getById(secondaryUploadId).run(
                 secondaryUpload => {
-                    if (
-                        (currentModuleAccess.moduleName === "AMC" && secondaryUpload.status === "VALIDATED") ||
-                        currentModuleAccess.moduleName !== "AMC"
-                    ) {
+                    if (canCompleteUpload(secondaryUpload.status)) {
                         return compositionRoot.glassUploads
                             .setStatus({ id: secondaryUpload.id, status: "COMPLETED" })
                             .run(
@@ -209,8 +225,9 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                                             "QUESTIONNAIRE_AND_DATASET" &&
                                             currentQuestionnaires?.every(q => q.isMandatory && q.isCompleted))
                                     ) {
-                                        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "COMPLETE").run(
-                                            () => {
+                                        compositionRoot.glassDataSubmission
+                                            .setStatus(dataSubmissionId, "COMPLETE", changedBy)
+                                            .run(() => {
                                                 changeStep(4);
                                                 setIsLoading(false);
                                                 if (captureAccessGroup.kind === "loaded") {
@@ -226,21 +243,9 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                                                             userGroupsIds,
                                                             currentOrgUnitAccess.orgUnitPath
                                                         )
-                                                        .run(
-                                                            () => {},
-                                                            () => {}
-                                                        );
+                                                        .run(() => {}, showNotificationError);
                                                 }
-                                            },
-                                            error => {
-                                                changeStep(4);
-                                                setIsLoading(false);
-                                                console.debug(
-                                                    "Error occurred when setting data submission status, error: " +
-                                                        error
-                                                );
-                                            }
-                                        );
+                                            }, showDataSubmissionStatusError);
                                     } else {
                                         changeStep(4);
                                         setIsLoading(false);
@@ -252,16 +257,22 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                                 }
                             );
                     } else {
-                        changeStep(4);
+                        snackbar.error(
+                            i18n.t(
+                                "This upload has errors, so it cannot be completed. Delete it in the Data File History, correct the file and upload it again."
+                            )
+                        );
                         setIsLoading(false);
                     }
                 },
                 error => {
                     snackbar.error(error);
+                    setIsLoading(false);
                 }
             );
         }
     }, [
+        changedBy,
         primaryFile,
         secondaryFile,
         compositionRoot.glassUploads,
@@ -276,6 +287,8 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
         currentOrgUnitAccess.orgUnitName,
         currentOrgUnitAccess.orgUnitPath,
         snackbar,
+        showNotificationError,
+        showDataSubmissionStatusError,
     ]);
 
     const goToFinalStepEffect = useCallbackEffect(goToFinalStep);
@@ -289,23 +302,46 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                 </StyledLoaderContainer>
             </Backdrop>
 
-            {moduleProperties.get(currentModuleAccess.moduleName)?.isSecondaryFileApplicable &&
-                !moduleProperties.get(currentModuleAccess.moduleName)?.isSingleFileTypePerSubmission && (
-                    <div className="toggles">
-                        <Button
-                            onClick={() => changeType("primary")}
-                            className={fileType === "primary" ? "current" : ""}
-                        >
-                            {i18n.t(`${moduleProperties.get(currentModuleAccess.moduleName)?.primaryFileType} File`)}
-                        </Button>
-                        <Button
-                            onClick={() => changeType("secondary")}
-                            className={fileType === "secondary" ? "current" : ""}
-                        >
-                            {i18n.t(`${moduleProperties.get(currentModuleAccess.moduleName)?.secondaryFileType} File`)}
-                        </Button>
-                    </div>
-                )}
+            {hasFileTabs && (
+                <OtherFileErrorsNotice
+                    moduleName={currentModuleAccess.moduleName}
+                    openTab={fileType === "secondary" ? "secondary" : "primary"}
+                    primaryFileImportSummary={primaryFileImportSummary}
+                    secondaryFileImportSummary={secondaryFileImportSummary}
+                    onShow={changeType}
+                />
+            )}
+            {hasFileTabs && (
+                <div className="toggles">
+                    <Button onClick={() => changeType("primary")} className={fileType === "primary" ? "current" : ""}>
+                        {i18n.t(`${moduleProperties.get(currentModuleAccess.moduleName)?.primaryFileType} File`)}
+                    </Button>
+                    <Button
+                        onClick={() => changeType("secondary")}
+                        className={fileType === "secondary" ? "current" : ""}
+                    >
+                        {i18n.t(`${moduleProperties.get(currentModuleAccess.moduleName)?.secondaryFileType} File`)}
+                    </Button>
+                </div>
+            )}
+            {openTabHasBlockingErrors && (
+                <Section className="summary">
+                    <h3>{i18n.t("Errors found after the import")}</h3>
+                    <SectionCard className="wrong">
+                        <Typography>
+                            {dataWasSaved
+                                ? i18n.t(
+                                      "The data of this file was saved in DHIS2, but DHIS2 then reported the errors below. This upload cannot be completed. To remove the saved data, delete this upload in the Data File History, correct the file and upload it again."
+                                  )
+                                : i18n.t(
+                                      "DHIS2 reported the errors below. This upload cannot be completed: correct the file and upload it again.",
+                                      { nsSeparator: false }
+                                  )}
+                        </Typography>
+                    </SectionCard>
+                    <BlockingErrors rows={importSummary?.blockingErrors ?? []} />
+                </Section>
+            )}
             <Section className="summary">
                 <h3>{i18n.t("Summary")}</h3>
                 <SectionCard className="wrong">
@@ -367,7 +403,7 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                         endIcon={<ChevronRightIcon />}
                         onClick={goToFinalStepEffect}
                         disableElevation
-                        disabled={isRunningCalculation}
+                        disabled={isRunningCalculation || hasBlockingErrors}
                     >
                         {i18n.t("Continue")}
                     </Button>

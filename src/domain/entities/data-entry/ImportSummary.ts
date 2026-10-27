@@ -1,6 +1,6 @@
 import { Id } from "../Ref";
 
-export type ImportStrategy = "CREATE" | "UPDATE" | "CREATE_AND_UPDATE" | "DELETE";
+export type { ImportStrategy } from "./DataValuesSaveSummary";
 
 export type ImportSummary = {
     status: "SUCCESS" | "ERROR" | "WARNING";
@@ -102,6 +102,21 @@ export function mergeImportSummaries(
     );
 
     return importSummariesWithMergedEventIdList;
+}
+
+/** Combines error lists that may repeat the same message, e.g. the errors of consecutive file chunks. */
+export function mergeConsistencyErrors(...errorLists: ConsistencyError[][]): ConsistencyError[] {
+    const merged = new Map<string, ConsistencyError>();
+    errorLists.flat().forEach(({ error, count, lines }) => {
+        const existing = merged.get(error);
+        if (!existing) {
+            merged.set(error, { error, count, lines: lines ? [...lines] : undefined });
+        } else {
+            existing.count += count;
+            if (lines) existing.lines = [...(existing.lines ?? []), ...lines];
+        }
+    });
+    return Array.from(merged.values());
 }
 
 export function joinAllImportSummaries(importSummaries: ImportSummary[]): ImportSummary {

@@ -1,6 +1,6 @@
 import _ from "lodash";
 import moment from "moment";
-import { Dhis2EventsDefaultRepository } from "../../../data/repositories/Dhis2EventsDefaultRepository";
+import { EventsRepository } from "../../repositories/EventsRepository";
 import { ImportStrategy } from "../../entities/data-entry/DataValuesSaveSummary";
 import { ConsistencyError, ImportSummary, ImportSummaryWithEventIdList } from "../../entities/data-entry/ImportSummary";
 import { Future, FutureData } from "../../entities/Future";
@@ -11,10 +11,10 @@ import { MetadataRepository } from "../../repositories/MetadataRepository";
 import * as templates from "../../entities/data-entry/program-templates";
 import { DataForm } from "../../entities/DataForm";
 import { ValidationResult } from "../../entities/program-rules/EventEffectTypes";
-import { generateId, Id } from "../../entities/Ref";
+import { generateId, Id, NamedRef } from "../../entities/Ref";
 import { DataPackage, DataPackageDataValue } from "../../entities/data-entry/DataPackage";
 import { getStringFromFile } from "./utils/fileToString";
-import { TrackerPostResponse } from "@eyeseetea/d2-api/api/tracker";
+import { TrackerImportResult } from "../../entities/data-entry/TrackerImportResult";
 import { ProgramRuleValidationForBLEventProgram } from "../program-rules-processing/ProgramRuleValidationForBLEventProgram";
 import { ProgramRulesMetadataRepository } from "../../repositories/program-rules/ProgramRulesMetadataRepository";
 import { CustomValidationForEventProgram, PATIENT_DATAELEMENT_ID } from "./egasp/CustomValidationForEventProgram";
@@ -25,11 +25,12 @@ import { AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID } from "./amc/ImportAMCSubstan
 import { GlassATCRepository } from "../../repositories/GlassATCRepository";
 import { ListGlassATCLastVersionKeysByYear } from "../../entities/GlassAtcVersionData";
 import { TrackerEvent } from "../../entities/TrackedEntityInstance";
-import { EGASP_PROGRAM_ID } from "../../../data/repositories/program-rule/ProgramRulesMetadataDefaultRepository";
+import { EGASP_PROGRAM_ID } from "../../entities/GlassMetadataReferences";
 import sodium from "libsodium-wrappers";
 import { EncryptionData } from "../../entities/EncryptionData";
+import { ATC_VERSION_DATA_ELEMENT_ID } from "../../entities/GlassMetadataReferences";
 
-export const ATC_VERSION_DATA_ELEMENT_ID = "aCuWz3HZ5Ti";
+export { ATC_VERSION_DATA_ELEMENT_ID };
 
 export class ImportBLTemplateEventProgram {
     constructor(
@@ -37,7 +38,7 @@ export class ImportBLTemplateEventProgram {
         private instanceRepository: InstanceRepository,
         private glassDocumentsRepository: GlassDocumentsRepository,
         private glassUploadsRepository: GlassUploadsRepository,
-        private dhis2EventsDefaultRepository: Dhis2EventsDefaultRepository,
+        private dhis2EventsDefaultRepository: EventsRepository,
         private metadataRepository: MetadataRepository,
         private programRulesMetadataRepository: ProgramRulesMetadataRepository,
         private glassAtcRepository: GlassATCRepository
@@ -155,6 +156,122 @@ export class ImportBLTemplateEventProgram {
         });
     }
 
+    // Node-friendly variant of import(): reads the template from an ArrayBuffer (no File object)
+    // and takes the upload id directly instead of a localStorage key. Behaviour is otherwise
+    // identical to import(); kept separate so the browser/UI path is completely unchanged.
+    // NOTICE: keep the import/validation logic in sync with import() above.
+    public importAsBuffer(
+        fileArrayBuffer: ArrayBuffer,
+        action: ImportStrategy,
+        eventListFileId: string | undefined,
+        moduleName: string,
+        orgUnitId: string,
+        orgUnitName: string,
+        period: string,
+        programId: string,
+        uploadId: string,
+        calculatedEventListFileId?: string,
+        encryptionData?: EncryptionData
+    ): FutureData<ImportSummary> {
+        return this.excelRepository.loadTemplateFromArrayBuffer(fileArrayBuffer, programId).flatMap(_templateId => {
+            const template = _.values(templates)
+                .map(TemplateClass => new TemplateClass())
+                .filter(t => t.id === "PROGRAM_GENERATED_v4")[0];
+            return this.instanceRepository.getProgram(programId).flatMap(program => {
+                if (template) {
+                    return readTemplate(
+                        template,
+                        program,
+                        this.excelRepository,
+                        this.instanceRepository,
+                        programId
+                    ).flatMap(dataPackage => {
+                        if (dataPackage) {
+                            return this.buildEventsPayload(
+                                dataPackage,
+                                action,
+                                programId,
+                                eventListFileId,
+                                calculatedEventListFileId,
+                                encryptionData
+                            ).flatMap(events => {
+                                if (action === "CREATE_AND_UPDATE") {
+                                    if (!events.length)
+                                        return Future.error("The file is empty or failed while reading the file.");
+
+                                    //Run validations on import only
+                                    return this.validateEvents(
+                                        events,
+                                        orgUnitId,
+                                        orgUnitName,
+                                        period,
+                                        programId
+                                    ).flatMap(validatedEventResults => {
+                                        if (validatedEventResults.blockingErrors.length > 0) {
+                                            const errorSummary: ImportSummary = {
+                                                status: "ERROR",
+                                                importCount: {
+                                                    ignored: 0,
+                                                    imported: 0,
+                                                    deleted: 0,
+                                                    updated: 0,
+                                                    total: 0,
+                                                },
+                                                nonBlockingErrors: validatedEventResults.nonBlockingErrors,
+                                                blockingErrors: validatedEventResults.blockingErrors,
+                                            };
+                                            return Future.success(errorSummary);
+                                        } else {
+                                            const eventIdLineNoMap: { id: string; lineNo: number }[] = [];
+                                            const eventsWithId = validatedEventResults.events?.map(e => {
+                                                const generatedId = generateId();
+                                                eventIdLineNoMap.push({
+                                                    id: generatedId,
+                                                    lineNo: isNaN(parseInt(e.event)) ? 0 : parseInt(e.event),
+                                                });
+                                                e.event = generatedId;
+                                                return e;
+                                            });
+                                            return this.dhis2EventsDefaultRepository
+                                                .import({ events: eventsWithId ?? [] }, action)
+                                                .flatMap(result => {
+                                                    return mapToImportSummary(
+                                                        result,
+                                                        "event",
+                                                        this.metadataRepository,
+                                                        {
+                                                            nonBlockingErrors: validatedEventResults.nonBlockingErrors,
+                                                            eventIdLineNoMap,
+                                                        }
+                                                    ).flatMap(summary => {
+                                                        return uploadIdListFileAndSaveWithUploadId(
+                                                            uploadId,
+                                                            summary,
+                                                            moduleName,
+                                                            this.glassDocumentsRepository,
+                                                            this.glassUploadsRepository
+                                                        );
+                                                    });
+                                                });
+                                        }
+                                    });
+                                } //action === "DELETE"
+                                else {
+                                    // NOTICE: check also DeleteBLTemplateEventProgram.ts that contains same code adapted for node environment (only DELETE)
+                                    return this.deleteEvents(events);
+                                }
+                            });
+                        } else {
+                            return Future.error("Unknown template");
+                        }
+                    });
+                } else {
+                    return Future.error("Unknown template");
+                }
+            });
+        });
+    }
+
     private deleteEvents(events: TrackerEvent[]): FutureData<ImportSummary> {
         return this.dhis2EventsDefaultRepository.import({ events }, "DELETE").flatMap(result => {
             return mapToImportSummary(result, "event", this.metadataRepository).flatMap(({ importSummary }) => {
@@ -221,14 +338,10 @@ export class ImportBLTemplateEventProgram {
     ): TrackerEvent[] {
         return dataPackage.dataEntries.map(
             ({ id, orgUnit, period, attribute, dataValues, dataForm, coordinate }, index) => {
-                console.debug({ id, orgUnit, period, attribute, dataValues, dataForm, coordinate }, index);
-
                 const occurredAt =
                     dataForm === AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID
                         ? moment(new Date(new Date(period).getFullYear(), 0, 1)).format("YYYY-MM-DD") ?? period
                         : period;
-
-                console.debug(occurredAt);
 
                 return {
                     event: id || (index + 6).toString(),
@@ -339,6 +452,30 @@ export class ImportBLTemplateEventProgram {
     }
 }
 
+// Node-friendly variant of uploadIdListFileAndSave that receives the upload id directly instead
+// of reading it from localStorage (which does not exist in Node). Behaviour is otherwise identical.
+export const uploadIdListFileAndSaveWithUploadId = (
+    uploadId: string,
+    summary: ImportSummaryWithEventIdList,
+    moduleName: string,
+    glassDocumentsRepository: GlassDocumentsRepository,
+    glassUploadsRepository: GlassUploadsRepository
+): FutureData<ImportSummary> => {
+    if (summary.eventIdList.length > 0 && uploadId) {
+        const eventListBlob = new Blob([JSON.stringify(summary.eventIdList)], {
+            type: "text/plain",
+        });
+        const eventIdListFile = new File([eventListBlob], `${uploadId}_eventIdsFile`);
+        return glassDocumentsRepository.save(eventIdListFile, moduleName).flatMap(fileId => {
+            return glassUploadsRepository.setEventListFileId(uploadId, fileId).flatMap(() => {
+                return Future.success(summary.importSummary);
+            });
+        });
+    } else {
+        return Future.success(summary.importSummary);
+    }
+};
+
 export const uploadIdListFileAndSave = (
     uploadIdLocalStorageName: string,
     summary: ImportSummaryWithEventIdList,
@@ -364,8 +501,18 @@ export const uploadIdListFileAndSave = (
     }
 };
 
+// E5000: "<object> cannot be persisted because <referenced object> cannot be persisted". It only repeats a
+// failure already reported for the referenced object, and each one has a unique message, so they would
+// flood the summary with one-count rows. Kept when nothing else is reported, so a failure is never hidden.
+const CASCADE_ERROR_CODE = "E5000";
+
+function withoutCascadeErrors<Report extends { errorCode?: string }>(errorReports: Report[]): Report[] {
+    const rootErrors = errorReports.filter(report => report.errorCode !== CASCADE_ERROR_CODE);
+    return rootErrors.length > 0 ? rootErrors : errorReports;
+}
+
 export const mapToImportSummary = (
-    result: TrackerPostResponse,
+    result: TrackerImportResult,
     type: "event" | "trackedEntity",
     metadataRepository: MetadataRepository,
     params?: {
@@ -374,11 +521,11 @@ export const mapToImportSummary = (
     }
 ): FutureData<ImportSummaryWithEventIdList> => {
     const nonBlockingErrors = params?.nonBlockingErrors;
-    const eventIdLineNoMap = params?.eventIdLineNoMap;
+    const lineNoById = new Map((params?.eventIdLineNoMap ?? []).map(({ id, lineNo }) => [id, lineNo]));
 
     if (result && result.validationReport && result.stats) {
         const blockingErrorList = _.compact(
-            (result.validationReport.errorReports ?? []).map(summary => {
+            withoutCascadeErrors(result.validationReport.errorReports ?? []).map(summary => {
                 if (summary.message) return { error: summary.message, eventId: summary.uid };
             })
         );
@@ -407,8 +554,7 @@ export const mapToImportSummary = (
             .value();
 
         //Get list of DataElement Names in error messages.
-        return metadataRepository
-            .getD2Ids(_.uniq(d2Ids))
+        return (d2Ids.length > 0 ? metadataRepository.getD2Ids(_.uniq(d2Ids)) : Future.success<NamedRef[], string>([]))
             .flatMap(d2IdsMap => {
                 const importSummary: ImportSummary = {
                     status: result.status === "OK" ? "SUCCESS" : result.status,
@@ -431,7 +577,7 @@ export const mapToImportSummary = (
                                 : currentMessage;
                         }, errMsg);
 
-                        const lines = err[1].flatMap(a => eventIdLineNoMap?.find(e => e.id === a.eventId)?.lineNo);
+                        const lines = err[1].map(a => lineNoById.get(a.eventId));
                         return {
                             error: parsedErrMsg,
                             count: err[1].length,
@@ -442,8 +588,9 @@ export const mapToImportSummary = (
                     importTime: new Date(),
                 };
 
+                // WARNING means DHIS2 saved the data with warnings: those ids are needed to delete the upload later.
                 const eventIdList =
-                    result.status === "OK"
+                    result.status === "OK" || result.status === "WARNING"
                         ? type === "event"
                             ? (result.bundleReport?.typeReportMap?.EVENT?.objectReports ?? []).map(report => report.uid)
                             : (result.bundleReport?.typeReportMap?.TRACKED_ENTITY?.objectReports ?? []).map(

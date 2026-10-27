@@ -1,7 +1,7 @@
 import { command, run } from "cmd-ts";
 import "dotenv/config";
 
-import { getInstance, warmUpSession } from "./common";
+import { getEnvVars, getInstance, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { Id } from "../domain/entities/Ref";
@@ -12,7 +12,7 @@ import { GetGlassUploadsByIdsUseCase } from "../domain/usecases/GetGlassUploadsB
 import { Future, FutureData } from "../domain/entities/Future";
 import { GlassModule, GlassModuleName, isGlassModuleName } from "../domain/entities/GlassModule";
 import { GlassModuleRepository } from "../domain/repositories/GlassModuleRepository";
-import { GlassUploads } from "../domain/entities/GlassUploads";
+import { GlassUploads, secondaryUploadMayHoldValues } from "../domain/entities/GlassUploads";
 import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
 import { ModuleDetails, moduleProperties } from "../domain/utils/ModuleProperties";
 import { GlassDocumentsRepository } from "../domain/repositories/GlassDocumentsRepository";
@@ -45,15 +45,14 @@ import { ProgramRulesMetadataDefaultRepository } from "../data/repositories/prog
 import { TrackerDefaultRepository } from "../data/repositories/TrackerDefaultRepository";
 import { DeleteDocumentInfoByUploadIdUseCase } from "../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import { RemoveAsyncDeletionByIdUseCase } from "../domain/usecases/RemoveAsyncDeletionByIdUseCase";
-import { SendNotificationsUseCase } from "../domain/usecases/SendNotificationsUseCase";
-import { NotificationRepository } from "../domain/repositories/NotificationRepository";
-import { UsersRepository } from "../domain/repositories/UsersRepository";
 import { DeletePrimaryFileDataUseCase } from "../domain/usecases/data-entry/DeletePrimaryFileDataUseCase";
 import { DeleteSecondaryFileDataUseCase } from "../domain/usecases/data-entry/DeleteSecondaryFileDataUseCase";
 import { DownloadDocumentAsArrayBufferUseCase } from "../domain/usecases/DownloadDocumentAsArrayBufferUseCase";
 import { GlassAsyncDeletionsDefaultRepository } from "../data/repositories/GlassAsyncDeletionsDefaultRepository";
 import { GlassAsyncDeletionsRepository } from "../domain/repositories/GlassAsyncDeletionsRepository";
-import { GlassAsyncDeletion, GlassAsyncDeletionStatus } from "../domain/entities/GlassAsyncDeletions";
+import { GlassAsyncDeletion, GlassAsyncDeletionStatus, isStaleDeletion } from "../domain/entities/GlassAsyncDeletions";
+import { ASYNC_UPLOAD_STALE_AFTER_MS } from "../domain/entities/AsyncUploadProgress";
+import { reportSignsOfLife } from "../utils/jobActivity";
 import { GeneralInfoDefaultRepository } from "../data/repositories/GeneralInfoDefaultRepository";
 import { GeneralInfoRepository } from "../domain/repositories/GeneralInfoRepository";
 import { GlassGeneralInfo } from "../domain/entities/GlassGeneralInfo";
@@ -68,24 +67,11 @@ import { GetGlassUploadsByCorrespondingRisUploadIdUseCase } from "../domain/usec
 import { GetGlassUploadByIdUseCase } from "../domain/usecases/GetGlassUploadByIdUseCase";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 
-const UPLOADED_FILE_STATUS_LOWERCASE = "uploaded";
 const IMPORT_SUMMARY_STATUS_ERROR = "ERROR";
 const DEFAULT_MAX_ATTEMPS_FOR_ASYNC_DELETIONS = 3;
 
-// Any upload stuck in DELETING for longer than this is treated as a zombie left by a crashed run.
-// Genuine in-progress deletions are expected to complete well within this window.
-const DELETING_TIMEOUT_MS = 4 * 60 * 60 * 1000; // 4 hours
-
-function findZombieUploadIds(asyncDeletions: GlassAsyncDeletion[]): Id[] {
-    const now = Date.now();
-    return asyncDeletions
-        .filter(upload => {
-            if (upload.status !== "DELETING") return false;
-            if (!upload.deletingStartedAt) return true; // legacy record with no timestamp → treat as zombie
-            return now - new Date(upload.deletingStartedAt).getTime() > DELETING_TIMEOUT_MS;
-        })
-        .map(upload => upload.uploadId);
-}
+// A running deletion records a sign of life this often, while DHIS2 keeps answering it (see isStaleDeletion).
+const SIGN_OF_LIFE_INTERVAL_MS = 10 * 60 * 1000;
 
 async function main() {
     const cmd = command({
@@ -95,26 +81,7 @@ async function main() {
         args: {},
         handler: async () => {
             try {
-                if (!process.env.REACT_APP_DHIS2_BASE_URL)
-                    throw new Error("REACT_APP_DHIS2_BASE_URL  must be set in the .env file");
-
-                const token = process.env.REACT_APP_DHIS2_TOKEN_PROD || process.env.REACT_APP_DHIS2_TOKEN;
-
-                if (!token && !process.env.REACT_APP_DHIS2_AUTH)
-                    throw new Error(
-                        "Either REACT_APP_DHIS2_TOKEN_PROD, REACT_APP_DHIS2_TOKEN, or REACT_APP_DHIS2_AUTH must be set in the .env file"
-                    );
-
-                const envVars = token
-                    ? { url: process.env.REACT_APP_DHIS2_BASE_URL, token }
-                    : (() => {
-                          const auth = process.env.REACT_APP_DHIS2_AUTH!;
-                          const username = auth.split(":")[0] ?? "";
-                          const password = auth.split(":")[1] ?? "";
-                          if (!username || !password)
-                              throw new Error("REACT_APP_DHIS2_AUTH must be in the format 'username:password'");
-                          return { url: process.env.REACT_APP_DHIS2_BASE_URL, auth: { username, password } };
-                      })();
+                const envVars = getEnvVars();
 
                 const instance = getInstance(envVars);
                 const api = getD2APiFromInstance(instance);
@@ -156,42 +123,47 @@ async function main() {
                                     return Future.success(undefined);
                                 }
 
-                                // Separate genuinely in-progress deletions from zombies left by a crashed run.
-                                // A DELETING upload with no timestamp or one older than DELETING_TIMEOUT_MS
-                                // is considered a zombie and will be reset to PENDING so it can be retried.
-                                const zombieUploadIds = findZombieUploadIds(asyncUploadsToDelete);
+                                // Separate deletions still working from those left by a crashed or hung run.
+                                // A stale one is reset to PENDING and counts one attempt, so a deletion that
+                                // stops the server every time ends as an error instead of looping for ever.
+                                const zombieUploadIds = asyncUploadsToDelete
+                                    .filter(upload => isStaleDeletion(upload))
+                                    .map(upload => upload.uploadId);
                                 const genuinelyDeletingCount = asyncUploadsToDelete.filter(
                                     u => u.status === "DELETING" && !zombieUploadIds.includes(u.uploadId)
                                 ).length;
 
                                 if (genuinelyDeletingCount > 0) {
                                     consoleLogger.debug(
-                                        `Skipping ${genuinelyDeletingCount} uploads currently being deleted (started within the last ${
-                                            DELETING_TIMEOUT_MS / 3600000
+                                        `Skipping ${genuinelyDeletingCount} uploads currently being deleted (sign of life within the last ${
+                                            ASYNC_UPLOAD_STALE_AFTER_MS / 3600000
                                         }h)`
                                     );
                                 }
                                 if (zombieUploadIds.length > 0) {
                                     consoleLogger.debug(
-                                        `Resetting ${zombieUploadIds.length} uploads stuck in DELETING status back to PENDING for retry`
+                                        `Resetting ${zombieUploadIds.length} uploads stuck in DELETING status back to PENDING for retry, counting one attempt`
                                     );
                                 }
 
                                 // Update local state so the rest of the logic sees zombies as PENDING
                                 const normalizedUploads: GlassAsyncDeletion[] = asyncUploadsToDelete.map(upload =>
                                     zombieUploadIds.includes(upload.uploadId)
-                                        ? { ...upload, status: "PENDING" as GlassAsyncDeletionStatus }
+                                        ? {
+                                              ...upload,
+                                              status: "PENDING" as GlassAsyncDeletionStatus,
+                                              attempts: upload.attempts + 1,
+                                          }
                                         : upload
                                 );
 
-                                const resetZombiesFuture: FutureData<void> =
-                                    zombieUploadIds.length > 0
-                                        ? setAsyncDeletionsStatus(
-                                              glassAsyncDeletionsRepository,
-                                              zombieUploadIds,
-                                              "PENDING"
-                                          )
-                                        : Future.success(undefined);
+                                const resetZombiesFuture: FutureData<void> = Future.sequential(
+                                    zombieUploadIds.map(uploadId =>
+                                        new IncrementAsyncDeletionAttemptsAndResetStatusUseCase(
+                                            glassAsyncDeletionsRepository
+                                        ).execute(uploadId)
+                                    )
+                                ).toVoid();
 
                                 return resetZombiesFuture.flatMap(() => {
                                     const uploadIdsToSetAsyncDeletionErrorStatus = normalizedUploads
@@ -419,6 +391,37 @@ function incrementAsyncDeletionOrDeleteIfMaxAttemptAndSetErrorStatus(
     }
 }
 
+/**
+ * Runs the data deletion of an upload while recording signs of life on its queue entry. The reports have
+ * stopped before the deletion's result is used, so they never overwrite the entry's own final update.
+ */
+function withSignsOfLife<Data>(
+    glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository,
+    uploadId: Id,
+    deletion: () => FutureData<Data>
+): FutureData<Data> {
+    return Future.success<void, string>(undefined).flatMap(() => {
+        const stopReports = reportSignsOfLife(
+            () =>
+                glassAsyncDeletionsRepository
+                    .setLastSeenAt(uploadId, new Date().toISOString())
+                    .toPromise()
+                    .catch(error => {
+                        consoleLogger.error(
+                            `Could not record that deletion of upload ${uploadId} is running: ${error}`
+                        );
+                        throw error;
+                    }),
+            SIGN_OF_LIFE_INTERVAL_MS
+        );
+        const stopped = () => Future.fromPromise(stopReports());
+
+        return deletion()
+            .flatMap(result => stopped().map(() => result))
+            .flatMapError(error => stopped().flatMap(() => Future.error<string, Data>(error)));
+    });
+}
+
 function isPendingDeletion(
     glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository,
     uploadId: Id
@@ -429,23 +432,6 @@ function isPendingDeletion(
 }
 
 // TODO: send notification to users
-/*function _sendNotification(
-    usergroupIds: Id[],
-    repositories: {
-        notificationRepository: NotificationRepository;
-        usersRepository: UsersRepository;
-    }
-): FutureData<void> {
-    const { notificationRepository, usersRepository } = repositories;
-    const notificationText = `The datasets marked for deletion have been successfully deleted.`;
-    const notOrgUnitPath = "";
-    return new SendNotificationsUseCase(notificationRepository, usersRepository).execute(
-        notificationText,
-        notificationText,
-        usergroupIds,
-        notOrgUnitPath
-    );
-}*/
 
 function getGlassModulesFromDatastore(glassModuleRepository: GlassModuleRepository): FutureData<GlassModule[]> {
     return glassModuleRepository.getAll();
@@ -512,6 +498,7 @@ function deleteDatasetValuesOrEventsFromPrimaryUploaded(
         glassUploadsRepository: GlassUploadsRepository;
         trackerRepository: TrackerRepository;
         amcSubstanceDataRepository: AMCSubstanceDataRepository;
+        glassModuleRepository: GlassModuleRepository;
     }
 ): FutureData<ImportSummary> {
     consoleLogger.debug(`Deleting data from primary file ${upload.id}`);
@@ -532,6 +519,7 @@ function deleteDatasetValuesOrEventsFromSecondaryUploaded(
         instanceRepository: InstanceRepository;
         glassUploadsRepository: GlassUploadsRepository;
         trackerRepository: TrackerRepository;
+        glassModuleRepository: GlassModuleRepository;
     }
 ): FutureData<ImportSummary> {
     consoleLogger.debug(`Deleting data from secondary file ${upload.id}`);
@@ -567,13 +555,10 @@ function deleteDatasetValuesOrEvents(
     deletePrimaryFileSummary: ImportSummary | undefined;
     deleteSecondaryFileSummary: ImportSummary | undefined;
 }> {
-    const { name: currentModuleName } = currentModule;
+    const isDryRunReq = !!moduleProperties.get(currentModule.name)?.isDryRunReq;
     return Future.joinObj({
         deletePrimaryFileSummary:
-            primaryArrayBuffer &&
-            primaryFileToDelete &&
-            (primaryFileToDelete.status.toLowerCase() !== UPLOADED_FILE_STATUS_LOWERCASE ||
-                !moduleProperties.get(currentModuleName)?.isDryRunReq)
+            primaryArrayBuffer && primaryFileToDelete
                 ? deleteDatasetValuesOrEventsFromPrimaryUploaded(
                       currentModule,
                       primaryFileToDelete,
@@ -584,7 +569,7 @@ function deleteDatasetValuesOrEvents(
         deleteSecondaryFileSummary:
             secondaryArrayBuffer &&
             secondaryFileToDelete &&
-            secondaryFileToDelete.status.toLowerCase() !== UPLOADED_FILE_STATUS_LOWERCASE
+            secondaryUploadMayHoldValues(secondaryFileToDelete.status, isDryRunReq)
                 ? deleteDatasetValuesOrEventsFromSecondaryUploaded(
                       currentModule,
                       secondaryFileToDelete,
@@ -672,7 +657,7 @@ function getPrimaryAndSecondaryUploadsToDelete(
 
 // Deleting a uploaded dataset completely has the following steps:
 // 0. Check if the upload is pending deletion and set status to "DELETING"
-// 1. Delete corresponsding datasetValue/event for each row in the file if the file has status different than "uploaded"
+// 1. Delete corresponsding datasetValue/event for each row in the file if it may hold any (secondaryUploadMayHoldValues)
 // 2. Delete corresponding 'upload' and 'document' from Datastore, and delete corresponding document from DHIS2
 // 3. If some error occurs while deleting the data, increment the attempts and set errorAsyncDeleting in upload if max attempts reached
 // 4. Remove the async-deletion from Datastore
@@ -751,13 +736,18 @@ function deleteUploadedDatasets(
                                                 : Future.success(undefined),
                                         }).flatMap(({ primaryArrayBuffer, secondaryArrayBuffer }) => {
                                             if (primaryUploadToDelete && primaryArrayBuffer) {
-                                                return deleteDatasetValuesOrEvents(
-                                                    primaryUploadToDelete,
-                                                    secondaryUploadToDelete,
-                                                    primaryArrayBuffer,
-                                                    secondaryArrayBuffer,
-                                                    currentModule,
-                                                    repositories
+                                                return withSignsOfLife(
+                                                    repositories.glassAsyncDeletionsRepository,
+                                                    uploadToDelete.id,
+                                                    () =>
+                                                        deleteDatasetValuesOrEvents(
+                                                            primaryUploadToDelete,
+                                                            secondaryUploadToDelete,
+                                                            primaryArrayBuffer,
+                                                            secondaryArrayBuffer,
+                                                            currentModule,
+                                                            repositories
+                                                        )
                                                 ).flatMap(
                                                     ({ deletePrimaryFileSummary, deleteSecondaryFileSummary }) => {
                                                         if (deletePrimaryFileSummary) {
@@ -840,15 +830,22 @@ function deleteUploadedDatasets(
                                                 );
                                             } else if (secondaryUploadToDelete && secondaryArrayBuffer) {
                                                 if (
-                                                    secondaryUploadToDelete.status.toLowerCase() !==
-                                                    UPLOADED_FILE_STATUS_LOWERCASE
+                                                    secondaryUploadMayHoldValues(
+                                                        secondaryUploadToDelete.status,
+                                                        !!moduleProperties.get(currentModule.name)?.isDryRunReq
+                                                    )
                                                 ) {
                                                     consoleLogger.debug(`Delete only secondary uploaded dataset`);
-                                                    return deleteDatasetValuesOrEventsFromSecondaryUploaded(
-                                                        currentModule,
-                                                        secondaryUploadToDelete,
-                                                        secondaryArrayBuffer,
-                                                        repositories
+                                                    return withSignsOfLife(
+                                                        repositories.glassAsyncDeletionsRepository,
+                                                        uploadToDelete.id,
+                                                        () =>
+                                                            deleteDatasetValuesOrEventsFromSecondaryUploaded(
+                                                                currentModule,
+                                                                secondaryUploadToDelete,
+                                                                secondaryArrayBuffer,
+                                                                repositories
+                                                            )
                                                     ).flatMap(deleteSecondaryFileSummary => {
                                                         if (deleteSecondaryFileSummary) {
                                                             consoleLogger.debug(

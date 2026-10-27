@@ -2,3 +2,6 @@ build
 node_modules
 *.min.js
 *.min.css
+.vs
+snyk-results.json
+snyk-report.html

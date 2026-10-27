@@ -1,9 +1,11 @@
+import _ from "lodash";
 import { Future, FutureData } from "../../../entities/Future";
 import { ImportStrategy } from "../../../entities/data-entry/DataValuesSaveSummary";
 import { ConsistencyError, ImportSummary } from "../../../entities/data-entry/ImportSummary";
 import { MetadataRepository } from "../../../repositories/MetadataRepository";
 import { DataValuesRepository } from "../../../repositories/data-entry/DataValuesRepository";
 import { checkBatchId } from "../utils/checkBatchId";
+import { checkCopiedBatch } from "../utils/checkCopiedBatch";
 import { checkCountry } from "../utils/checkCountry";
 import { checkDhis2Validations } from "../utils/checkDhis2Validations";
 import { checkYear } from "../utils/checkYear";
@@ -13,13 +15,14 @@ import {
     getCategoryOptionComboByOptionCodes,
 } from "../utils/getCategoryOptionCombo";
 import { includeBlockingErrors } from "../utils/includeBlockingErrors";
+import { groupLineErrors } from "../utils/groupLineErrors";
 import { mapDataValuesToImportSummary } from "../utils/mapDhis2Summary";
 import { SampleDataRepository } from "../../../repositories/data-entry/SampleDataRepository";
-import { SampleData } from "../../../entities/data-entry/amr-external/SampleData";
+import { SAMPLE_COUNT_COLUMNS, SampleData } from "../../../entities/data-entry/amr-external/SampleData";
 import { checkDuplicateRowsSAMPLE } from "../utils/checkDuplicateRows";
+import { checkWholeNumbers } from "../utils/checkWholeNumbers";
 
-export const AMR_AMR_DS_Input_files_Sample_DS_ID = "OcAB7oaC072";
-export const AMR_BATCHID_CC_ID = "rEMx3WFeLcU";
+import { AMR_AMR_DS_Input_files_Sample_DS_ID, AMR_BATCHID_CC_ID } from "./amrAggMetadataIds";
 
 export class ImportSampleFile {
     constructor(
@@ -51,57 +54,57 @@ export class ImportSampleFile {
                     orgUnits: this.metadataRepository.getOrgUnitsByCode([
                         ...new Set(risDataItems.map(item => item.COUNTRY)),
                     ]),
+                    storedValues:
+                        action === "DELETE"
+                            ? Future.success([])
+                            : this.dataValuesRepository.getStored(AMR_AMR_DS_Input_files_Sample_DS_ID, orgUnit, year),
                 });
             })
-            .flatMap(({ risDataItems, dataSet, dataSet_CC, dataElement_CC, orgUnits }) => {
+            .flatMap(({ risDataItems, dataSet, dataSet_CC, dataElement_CC, orgUnits, storedValues }) => {
                 const batchIdErrors = checkBatchId(risDataItems, batchId);
                 const yearErrors = checkYear(risDataItems, year);
                 const countryErrors = checkCountry(risDataItems, countryCode);
                 const blockingCategoryOptionErrors: { error: string; line: number }[] = [];
                 const duplicateRowErrors = checkDuplicateRowsSAMPLE(risDataItems);
+                const wholeNumberErrors = checkWholeNumbers(risDataItems, [...SAMPLE_COUNT_COLUMNS]);
 
-                const dataValues = risDataItems
-                    .map((risData, index) => {
-                        return dataSet.dataElements.map(dataElement => {
-                            const dataSetCategoryOptionValues = dataSet_CC.categories.map(category =>
-                                risData[category.code as keyof SampleData].toString()
-                            );
+                const rowValues = risDataItems.map((risData, index) => {
+                    return dataSet.dataElements.map(dataElement => {
+                        const dataSetCategoryOptionValues = dataSet_CC.categories.map(category =>
+                            risData[category.code as keyof SampleData].toString()
+                        );
 
-                            const { categoryOptionComboId: attributeOptionCombo, error: aocBlockingError } =
-                                getCategoryOptionComboByOptionCodes(dataSet_CC, dataSetCategoryOptionValues);
+                        const { categoryOptionComboId: attributeOptionCombo, error: aocBlockingError } =
+                            getCategoryOptionComboByOptionCodes(dataSet_CC, dataSetCategoryOptionValues);
 
-                            if (aocBlockingError !== "")
-                                blockingCategoryOptionErrors.push({ error: aocBlockingError, line: index + 1 });
+                        if (aocBlockingError !== "")
+                            blockingCategoryOptionErrors.push({ error: aocBlockingError, line: index + 1 });
 
-                            const { categoryOptionComboId: categoryOptionCombo, error: ccoBlockingError } =
-                                getCategoryOptionComboByDataElement(dataElement, dataElement_CC, risData);
+                        const { categoryOptionComboId: categoryOptionCombo, error: ccoBlockingError } =
+                            getCategoryOptionComboByDataElement(dataElement, dataElement_CC, risData);
 
-                            if (ccoBlockingError !== "")
-                                blockingCategoryOptionErrors.push({ error: ccoBlockingError, line: index + 1 });
+                        if (ccoBlockingError !== "")
+                            blockingCategoryOptionErrors.push({ error: ccoBlockingError, line: index + 1 });
 
-                            const value = risData[dataElement.code as keyof SampleData]?.toString() || "";
+                        const value = risData[dataElement.code as keyof SampleData]?.toString() || "";
 
-                            const dataValue = {
-                                orgUnit: orgUnits.find(ou => ou.code === risData.COUNTRY)?.id || "",
-                                period: risData.YEAR.toString(),
-                                attributeOptionCombo,
-                                dataElement: dataElement.id,
-                                categoryOptionCombo: categoryOptionCombo,
-                                value,
-                            };
+                        const dataValue = {
+                            orgUnit: orgUnits.find(ou => ou.code === risData.COUNTRY)?.id || "",
+                            period: risData.YEAR.toString(),
+                            attributeOptionCombo,
+                            dataElement: dataElement.id,
+                            categoryOptionCombo: categoryOptionCombo,
+                            value,
+                        };
 
-                            return dataValue;
-                        });
-                    })
-                    .flat();
+                        return dataValue;
+                    });
+                });
+                const dataValues = rowValues.flat();
 
-                const blockingCategoryOptionConsistencyErrors: ConsistencyError[] = _(
-                    blockingCategoryOptionErrors.map(error => {
-                        return { error: error.error, count: 1, lines: [error.line] };
-                    })
-                )
-                    .uniqBy("error")
-                    .value();
+                const blockingCategoryOptionConsistencyErrors: ConsistencyError[] =
+                    groupLineErrors(blockingCategoryOptionErrors);
+                const copyCheck = checkCopiedBatch(rowValues, storedValues, dataSet_CC, batchId);
 
                 const allBlockingErrors =
                     action === "DELETE" //If delete, ignore consistency checks
@@ -112,6 +115,8 @@ export class ImportSampleFile {
                               ...yearErrors,
                               ...countryErrors,
                               ...duplicateRowErrors,
+                              ...wholeNumberErrors,
+                              ...copyCheck.blockingErrors,
                           ];
 
                 if (allBlockingErrors.length > 0) {
@@ -165,7 +170,13 @@ export class ImportSampleFile {
                                         blockingErrorWithDHISValidation
                                     );
 
-                                    return summaryWithConsistencyBlokingErrors;
+                                    return {
+                                        ...summaryWithConsistencyBlokingErrors,
+                                        nonBlockingErrors: [
+                                            ...summaryWithConsistencyBlokingErrors.nonBlockingErrors,
+                                            ...copyCheck.warnings,
+                                        ],
+                                    };
                                 });
                         });
                 });

@@ -1,3 +1,10 @@
+/*
+ * DO NOT RUN. Retired on 25 Oct 2026, to be replaced by a bulk loader that runs the app's own upload.
+ * - It never checks whether a batch already holds data, so it can load the same data twice.
+ * - It reads a stale list of uploads and creates submissions in parallel; on PROD that left hidden duplicate upload
+ *   records (MDG and USA 2016).
+ * - It writes no import summary, and an import that stops halfway leaves values that no upload owns.
+ */
 import { D2Api } from "@eyeseetea/d2-api/2.34";
 import dotenv from "dotenv";
 import { promises as fs } from "fs";
@@ -20,22 +27,20 @@ import { SampleDatasetImportHelper } from "../domain/usecases/data-entry/amr/Sam
 import { Semaphore } from "../domain/usecases/data-entry/utils/Semaphore";
 import { GetSpecificDataSubmissionUseCase } from "../domain/usecases/GetSpecificDataSubmissionUseCase";
 import { SaveDataSubmissionsUseCase } from "../domain/usecases/SaveDataSubmissionsUseCase";
+import { StatusChangedBy } from "../domain/entities/GlassDataSubmission";
 import { SetDataSubmissionStatusUseCase } from "../domain/usecases/SetDataSubmissionStatusUseCase";
 import { SetUploadStatusUseCase } from "../domain/usecases/SetUploadStatusUseCase";
 import { UpdateSampleUploadWithRisIdUseCase } from "../domain/usecases/UpdateSampleUploadWithRisIdUseCase";
 import { moduleProperties } from "../domain/utils/ModuleProperties";
 
 import { generateUid } from "../utils/uid";
-import { getInstance, warmUpSession } from "./common";
+import { describeAuth, getEnvVars, getInstance, getTokenOwner, warmUpSession } from "./common";
 import { DataValuesDefaultImportRepository } from "../data/repositories/data-entry/DataValuesDefaultImportRepository";
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 import { getD2APiFromInstance } from "../utils/d2-api";
 
 dotenv.config();
-console.log("Base URL:", process.env.REACT_APP_DHIS2_BASE_URL);
-console.log("Auth:", process.env.REACT_APP_DHIS2_AUTH);
-console.log("REACT_APP_DHIS2_BASE_URL:", process.env.REACT_APP_DHIS2_BASE_URL);
 
 //let instance: Instance;
 let dataStoreClient: DataStoreClient;
@@ -53,6 +58,7 @@ let dataValuesRepository: DataValuesDefaultImportRepository;
 let getSpecificDataSubmission: GetSpecificDataSubmissionUseCase;
 let saveDataSubmissions: SaveDataSubmissionsUseCase;
 let setSubmissionStatus: SetDataSubmissionStatusUseCase;
+let changedBy: StatusChangedBy;
 let glassDataSubmissionRepository: GlassDataSubmissionsDefaultRepository;
 let moduleRepository: GlassModuleRepository;
 let risDataSetImportHelper: RISDataSetImportHelper;
@@ -93,37 +99,14 @@ interface BatchMetaData {
     existingUploads: GlassUploads[];
 }
 
-function getEnvVars() {
-    if (!process.env.REACT_APP_DHIS2_BASE_URL)
-        throw new Error("REACT_APP_DHIS2_BASE_URL  must be set in the .env file");
-
-    const token = process.env.REACT_APP_DHIS2_TOKEN_PROD || process.env.REACT_APP_DHIS2_TOKEN;
-
-    if (!token && !process.env.REACT_APP_DHIS2_AUTH)
-        throw new Error(
-            "Either REACT_APP_DHIS2_TOKEN_PROD, REACT_APP_DHIS2_TOKEN, or REACT_APP_DHIS2_AUTH must be set in the .env file"
-        );
-
-    const envVars = token
-        ? { url: process.env.REACT_APP_DHIS2_BASE_URL, token }
-        : (() => {
-              const auth = process.env.REACT_APP_DHIS2_AUTH!;
-              const username = auth.split(":")[0] ?? "";
-              const password = auth.split(":")[1] ?? "";
-              if (!username || !password)
-                  throw new Error("REACT_APP_DHIS2_AUTH must be in the format 'username:password'");
-              return { url: process.env.REACT_APP_DHIS2_BASE_URL, auth: { username, password } };
-          })();
-
-    return envVars;
-}
-
 async function initializeGlobals() {
     const startTime = Date.now();
     const envVars = getEnvVars();
+    console.log(`Target instance: ${envVars.url} (auth: ${describeAuth(envVars)})`);
     const instance = getInstance(envVars);
     api = getD2APiFromInstance(instance);
     await warmUpSession(api);
+    changedBy = await getTokenOwner(api);
     const runtime: "node" | "browser" = typeof window === "undefined" ? "node" : "browser";
     const uploadsFormDataBuilder = getUploadsFormDataBuilder(runtime);
     glassUploadsRepository = new GlassUploadsProgramRepository(api, uploadsFormDataBuilder);
@@ -427,7 +410,6 @@ function validateFile(file: File, dataRepository: any): Promise<FileData> {
                 console.error("An error occurred during validation:", {
                     errorMessage: error.message || error,
                     stack: error.stack,
-                    errorObject: error,
                 });
                 errorMessages.push(enhancedError.message);
                 reject(enhancedError);
@@ -515,6 +497,7 @@ async function uploadDataValues(fileMetaData: FileMetaData) {
             importSummary = await risDataSetImportHelper.importRISDataValues({
                 inputFile: fileMetaData.file,
                 year: fileMetaData.batchMetaData.dataSubmission.period,
+                countryCode: fileMetaData.batchMetaData.orgUnitCode,
                 action: CREATE_AND_UPDATE,
                 dryRun: false,
                 orgUnitId: fileMetaData.batchMetaData.dataSubmission.orgUnit,
@@ -535,7 +518,8 @@ async function uploadDataValues(fileMetaData: FileMetaData) {
                 fileMetaData.batchMetaData.dataSubmission.period,
                 CREATE_AND_UPDATE,
                 fileMetaData.batchMetaData.dataSubmission.orgUnit,
-                false
+                false,
+                fileMetaData.batchMetaData.orgUnitCode
             );
         }
 
@@ -734,13 +718,15 @@ async function handlePostUploadBatchDatastoreUpdates(
                 updateSecondaryFileWithPrimaryId.execute(secondaryFileUploadId, primaryFileUploadId).toPromise()
             );
         }
-        await retryWithBackoff(() => setSubmissionStatus.execute(submissionId, "PENDING_APPROVAL").toPromise());
+        await retryWithBackoff(() =>
+            setSubmissionStatus.execute(submissionId, "PENDING_APPROVAL", changedBy).toPromise()
+        );
 
         /*promises = [
                 updateSecondaryFileWithPrimaryId.execute(secondaryFileUploadId, primaryFileUploadId).toPromise(),
                 //setUploadStatusUseCase.execute({ id: primaryFileUploadId, status: "COMPLETED" }).toPromise(),
                 //setUploadStatusUseCase.execute({ id: secondaryFileUploadId, status: "COMPLETED" }).toPromise(),
-                setSubmissionStatus.execute(submissionId, "PENDING_APPROVAL").toPromise()
+                setSubmissionStatus.execute(submissionId, "PENDING_APPROVAL", changedBy).toPromise()
             ];*/
 
         //await Promise.all(promises);
@@ -771,11 +757,12 @@ async function retryWithBackoff<T>(
         try {
             return await operation();
         } catch (error: any) {
-            console.error(`Error in attempt ${attempt} of ${maxRetries}:`, error);
+            // Message only: a d2-api error object carries the request headers, including the access token.
+            console.error(`Error in attempt ${attempt} of ${maxRetries}: ${error}`);
 
             if (String(error).includes("Import Ignored")) {
                 console.warn("The server returned Import Ignored. No reason to retry.");
-                log(error, LogLevel.ERROR);
+                log(String(error), LogLevel.ERROR);
                 break;
             }
 
